@@ -1,0 +1,10 @@
+fastapi
+uvicorn[standard]
+python-multipart
+easyocr
+opencv-python
+Pillow
+google-generativeai
+numpy
+python-dotenv
+aiofiles
