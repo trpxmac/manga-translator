@@ -1,14 +1,16 @@
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-.venv/
-venv/
-env/
+# Node / Dependencies
+node_modules/
 
 # Environment / Secrets
 .env
 .env.*
+
+# Test & Playwright Artifacts
+test-results/
+playwright-report/
+.playwright/
+*.log
+npm-debug.log*
 
 # OS / Editor
 .DS_Store

@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Thai Manga Translator</title>
+  <link rel="stylesheet" href="./sidepanel.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-top">
+      <h1 class="app-title">แปลมังงะภาษาไทย</h1>
+      <div class="header-toggles">
+        <button id="settings-toggle-btn" data-testid="settings-toggle" type="button" class="btn btn-secondary">ตั้งค่า</button>
+        <button id="glossary-toggle-btn" type="button" class="btn btn-secondary">คลังคำศัพท์</button>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <button id="translate-btn" type="button" class="btn btn-primary">แปลหน้านี้</button>
+      <button id="stop-btn" type="button" class="btn btn-danger" hidden disabled>หยุด</button>
+      <button id="toggle-original-btn" type="button" class="btn btn-secondary">ดูต้นฉบับ</button>
+      <label class="font-size-control" for="font-size-select">
+        <span>ตัวอักษร</span>
+        <select id="font-size-select" name="fontSize" aria-label="ขนาดตัวอักษร">
+          <option value="small">เล็ก</option>
+          <option value="medium" selected>กลาง</option>
+          <option value="large">ใหญ่</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="progress-section">
+      <div class="progress-meta">
+        <span id="progress-text">0 / 0 รูป</span>
+        <span id="progress-percent">0%</span>
+      </div>
+      <progress id="progress-bar" value="0" max="100" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100"></progress>
+    </div>
+
+    <div id="status-message" class="status-message" role="status" hidden></div>
+  </header>
+
+  <section id="settings-panel" class="drawer-panel" hidden>
+    <h2 class="drawer-title">ตั้งค่า Vision AI</h2>
+    <div class="form-grid">
+      <label class="field">
+        <span>ผู้ให้บริการ (Provider)</span>
+        <select id="provider-select" name="provider">
+          <option value="gemini">Gemini</option>
+          <option value="claude">Claude</option>
+          <option value="openai">OpenAI Compatible</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span>API Key</span>
+        <input id="api-key-input" name="apiKey" type="password" autocomplete="off" placeholder="กรอก API Key" />
+      </label>
+
+      <label class="field">
+        <span>Base URL (ไม่บังคับ)</span>
+        <input id="base-url-input" name="baseUrl" type="text" placeholder="Optional custom API base URL" />
+      </label>
+
+      <label class="field">
+        <span>Model</span>
+        <input id="model-input" name="model" type="text" placeholder="e.g. gemini-2.5-flash" />
+      </label>
+
+      <label class="field">
+        <span>สำนวนการแปล (Style Mode)</span>
+        <select id="style-mode-select" name="styleMode">
+          <option value="wuxia">กำลังภายใน (Wuxia/Murim)</option>
+          <option value="general">ทั่วไป (General)</option>
+          <option value="fantasy">แฟนตาซี (Fantasy)</option>
+        </select>
+      </label>
+
+      <label class="checkbox-field" for="skip-sfx-checkbox">
+        <input id="skip-sfx-checkbox" name="skipSfx" type="checkbox" checked />
+        <span>ข้ามเสียงประกอบ (Skip SFX)</span>
+      </label>
+
+      <label class="checkbox-field" for="overlay-in-page-checkbox">
+        <input id="overlay-in-page-checkbox" name="overlayInPage" type="checkbox" checked />
+        <span>แสดงคำแปลทับบนหน้าเว็บโดยตรง</span>
+      </label>
+
+      <label class="checkbox-field" for="slice-tall-panels-checkbox">
+        <input id="slice-tall-panels-checkbox" name="sliceTallPanels" type="checkbox" />
+        <span>หั่นภาพเว็บตูนยาวอัตโนมัติ (เพิ่มความแม่นตำแหน่ง)</span>
+      </label>
+    </div>
+
+    <div class="drawer-actions">
+      <button id="save-settings-btn" type="button" class="btn btn-primary">บันทึก</button>
+    </div>
+  </section>
+
+  <section id="glossary-panel" class="drawer-panel" hidden>
+    <h2 class="drawer-title">คลังคำศัพท์ประจำเรื่อง (Glossary)</h2>
+    <div class="form-grid">
+      <label class="field">
+        <span>Series URL Prefix</span>
+        <input id="glossary-prefix-input" name="seriesPrefix" type="text" placeholder="https://example.com/series/name" />
+      </label>
+
+      <div class="glossary-add-grid">
+        <input id="glossary-source-input" name="glossarySource" type="text" placeholder="คำต้นฉบับ (Source)" />
+        <input id="glossary-target-input" name="glossaryTarget" type="text" placeholder="คำแปลไทย (Target)" />
+        <select id="glossary-category-select" name="glossaryCategory" aria-label="หมวดหมู่คำศัพท์">
+          <option value="character">character (ตัวละคร)</option>
+          <option value="sect">sect (สำนัก/ฝ่าย)</option>
+          <option value="skill">skill (วิชา/ทักษะ)</option>
+          <option value="item">item (ไอเทม/อาวุธ)</option>
+          <option value="title">title (ตำแหน่ง/ฉายา)</option>
+          <option value="place">place (สถานที่)</option>
+          <option value="term">term (คำเฉพาะ)</option>
+          <option value="other">other (อื่นๆ)</option>
+        </select>
+        <input id="glossary-notes-input" name="glossaryNotes" type="text" placeholder="หมายเหตุ (Notes)" />
+        <button id="glossary-add-btn" type="button" class="btn btn-secondary">เพิ่มคำศัพท์</button>
+      </div>
+    </div>
+
+    <ul id="glossary-list" class="glossary-list"></ul>
+
+    <div class="drawer-actions">
+      <button id="glossary-save-btn" type="button" class="btn btn-primary">บันทึก</button>
+    </div>
+  </section>
+
+  <main id="reader-container" class="reader-container"></main>
+
+  <script type="module" src="./sidepanel.js"></script>
+</body>
+</html>

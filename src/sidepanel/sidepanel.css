@@ -1,0 +1,376 @@
+@font-face {
+  font-family: 'NotoSansThai';
+  src: url('../../fonts/NotoSansThai-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+}
+
+@font-face {
+  font-family: 'NotoSansThai';
+  src: url('../../fonts/NotoSansThai-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: #0b0c14;
+  color: #f1f5f9;
+  font-family: 'NotoSansThai', system-ui, -apple-system, sans-serif;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+button,
+input,
+select {
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.app-header {
+  flex: 0 0 auto;
+  background: #131522;
+  border-bottom: 1px solid #26293d;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 10;
+}
+
+.header-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.app-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.header-toggles {
+  display: flex;
+  gap: 6px;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn {
+  border: 1px solid #333852;
+  border-radius: 6px;
+  padding: 6px 10px;
+  cursor: pointer;
+  font-weight: 700;
+  color: #f8fafc;
+  background: #1e2235;
+  transition: background-color 0.15s ease, opacity 0.15s ease;
+}
+
+.btn:hover:not(:disabled) {
+  background: #2a304a;
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  background: #4f46e5;
+  border-color: #6366f1;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: #4338ca;
+}
+
+.btn-danger {
+  background: #dc2626;
+  border-color: #ef4444;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: #b91c1c;
+}
+
+.btn-secondary {
+  background: #1e2235;
+}
+
+#stop-btn[hidden] {
+  display: none;
+}
+
+.font-size-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  color: #cbd5e1;
+  font-size: 12px;
+}
+
+select,
+input[type='text'],
+input[type='password'] {
+  background: #0f111c;
+  color: #f8fafc;
+  border: 1px solid #333852;
+  border-radius: 5px;
+  padding: 5px 7px;
+}
+
+.progress-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.progress-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #cbd5e1;
+}
+
+#progress-bar {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  appearance: none;
+}
+
+#progress-bar::-webkit-progress-bar {
+  background: #1e2235;
+  border-radius: 999px;
+}
+
+#progress-bar::-webkit-progress-value {
+  background: #6366f1;
+  border-radius: 999px;
+}
+
+.status-message {
+  font-size: 12px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #1e293b;
+  color: #e2e8f0;
+  border: 1px solid #334155;
+}
+
+.status-message.is-error {
+  background: #3f151d;
+  border-color: #991b1b;
+  color: #fecaca;
+}
+
+.drawer-panel {
+  flex: 0 0 auto;
+  max-height: 68vh;
+  overflow-y: auto;
+  background: #171928;
+  border-bottom: 1px solid #2b3048;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.drawer-panel[hidden] {
+  display: none;
+}
+
+.drawer-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: #e2e8f0;
+}
+
+.form-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.field > span {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.checkbox-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #e2e8f0;
+  cursor: pointer;
+}
+
+.glossary-add-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.glossary-add-grid #glossary-add-btn {
+  grid-column: 1 / -1;
+}
+
+.glossary-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.glossary-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  background: #10121e;
+  border: 1px solid #262b42;
+  border-radius: 5px;
+}
+
+.glossary-item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.glossary-item-meta {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.glossary-delete-btn {
+  flex: 0 0 auto;
+  background: #7f1d1d;
+  border: 1px solid #b91c1c;
+  color: #fee2e2;
+  border-radius: 4px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+
+.drawer-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.reader-container {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 10px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.panel-card {
+  flex: 0 0 auto;
+  background: #131522;
+  border: 1px solid #25293d;
+  border-radius: 8px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.panel-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: #191c2e;
+  border-bottom: 1px solid #25293d;
+}
+
+.panel-badge {
+  font-size: 11px;
+  font-weight: 700;
+  color: #cbd5e1;
+}
+
+.retranslate-panel-btn {
+  background: #1e293b;
+  border: 1px solid #3b4761;
+  color: #e2e8f0;
+  border-radius: 5px;
+  padding: 3px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.retranslate-panel-btn:hover:not(:disabled) {
+  background: #334155;
+}
+
+.retranslate-panel-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.panel-canvas {
+  width: 100%;
+  height: auto;
+  display: block;
+  background: #0f111a;
+}
+
+.panel-status {
+  padding: 8px 10px;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.panel-status[hidden] {
+  display: none;
+}
+
+.panel-status.is-error {
+  color: #fca5a5;
+  background: #2c1218;
+}

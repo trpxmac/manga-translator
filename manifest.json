@@ -1,0 +1,51 @@
+{
+  "manifest_version": 3,
+  "name": "Thai Manga Translator",
+  "version": "1.0.0",
+  "description": "Standalone Vision AI manga & manhwa translator to Thai with HTML5 Canvas rendering and Side Panel reader.",
+  "permissions": [
+    "sidePanel",
+    "storage",
+    "unlimitedStorage",
+    "activeTab",
+    "scripting",
+    "tabs",
+    "declarativeNetRequestWithHostAccess"
+  ],
+  "host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
+  "action": {
+    "default_title": "Thai Manga Translator",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "background": {
+    "service_worker": "src/background/background.js",
+    "type": "module"
+  },
+  "side_panel": {
+    "default_path": "src/sidepanel/sidepanel.html"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "fonts/NotoSansThai-Regular.ttf",
+        "fonts/NotoSansThai-Bold.ttf"
+      ],
+      "matches": [
+        "https://*/*",
+        "http://*/*"
+      ]
+    }
+  ]
+}
