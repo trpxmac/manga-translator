@@ -27,6 +27,7 @@ import {
 import { buildSystemPrompt, buildUserPrompt } from './prompts.js';
 import { filterRegions, normalizeGlossaryUpdates } from './filters.js';
 import { resizeImageForApi, resizeImageSlicesForApi } from './resizer.js';
+import { splitBatchRegionsToPanels, stitchPanelsForBatch } from './batcher.js';
 import { snapRegionsToDetectedBubbles } from '../render/bubbleDetector.js';
 import {
   PROVIDER_DEFAULT_MODELS,
@@ -530,4 +531,266 @@ export async function translatePanel({
     cacheKey,
     settingsHash,
   };
+}
+
+/**
+ * Translates 2-3 contiguous short panels in a single Vision AI API request
+ * via vertical stitching, then unmaps and caches each panel individually.
+ */
+export async function translatePanelBatch({
+  chapterUrl = '',
+  items = [],
+  settings = {},
+  glossaryEntries,
+  previousContext = '',
+  signal,
+  fetchFn,
+  cacheStore,
+  storageArea,
+  seriesPrefix,
+  batchOptions = {},
+  stitchFn,
+  bypassCache = false,
+  maxCacheBytes,
+} = {}) {
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+  if (!Array.isArray(items) || items.length === 0) {
+    return [];
+  }
+
+  const normSettings = normalizeSettings(settings, DEFAULT_SETTINGS);
+  const hasExplicitModel =
+    typeof settings?.model === 'string' && settings.model.trim().length > 0;
+  const effectiveModel = hasExplicitModel
+    ? normSettings.model
+    : PROVIDER_DEFAULT_MODELS[normSettings.provider] || normSettings.model;
+  const effectiveSettings = {
+    ...normSettings,
+    model: effectiveModel,
+  };
+
+  const normChapterUrl = normalizeChapterUrl(chapterUrl);
+  let resolvedSeriesPrefix = '';
+  let matchedFromChapter = null;
+
+  if (typeof seriesPrefix === 'string' && seriesPrefix.trim() !== '') {
+    resolvedSeriesPrefix = normalizeSeriesPrefix(seriesPrefix);
+  } else if (normChapterUrl) {
+    matchedFromChapter = await findMatchingGlossary(normChapterUrl, storageArea);
+    resolvedSeriesPrefix = matchedFromChapter.seriesPrefix;
+  }
+
+  let activeGlossary;
+  if (glossaryEntries !== undefined) {
+    activeGlossary = resolveGlossaryArray(glossaryEntries);
+  } else if (typeof seriesPrefix === 'string' && seriesPrefix.trim() !== '') {
+    activeGlossary = isHttpSeriesPrefix(resolvedSeriesPrefix)
+      ? (await getGlossary(resolvedSeriesPrefix, storageArea)).entries
+      : [];
+  } else if (matchedFromChapter) {
+    activeGlossary = matchedFromChapter.entries;
+  } else {
+    activeGlossary = [];
+  }
+
+  const settingsHash = computeSettingsHash(effectiveSettings, activeGlossary);
+  const results = new Array(items.length);
+  const uncachedPositions = [];
+
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i] || {};
+    const normPanelKey = String(item.panelKey ?? '').trim();
+    const cacheKey =
+      normChapterUrl && normPanelKey
+        ? buildPanelCacheKey({
+            chapterUrl: normChapterUrl,
+            panelKey: normPanelKey,
+            settingsHash,
+          })
+        : '';
+
+    if (cacheKey) {
+      if (bypassCache) {
+        await deleteCachedPanel(cacheKey, cacheStore);
+      } else {
+        const cached = await getCachedPanel(cacheKey, cacheStore);
+        if (cached) {
+          results[i] = {
+            panelIndex: item.panelIndex,
+            panelKey: normPanelKey,
+            regions: Array.isArray(cached.regions) ? cached.regions : [],
+            glossaryUpdates: Array.isArray(cached.glossaryUpdates)
+              ? cached.glossaryUpdates
+              : [],
+            fromCache: true,
+            apiImageMeta: cached.apiImageMeta ?? null,
+            originalWidth: Number.isFinite(cached.originalWidth) ? cached.originalWidth : 0,
+            originalHeight: Number.isFinite(cached.originalHeight) ? cached.originalHeight : 0,
+            cacheKey,
+            settingsHash,
+          };
+          continue;
+        }
+      }
+    }
+
+    uncachedPositions.push({ pos: i, item, normPanelKey, cacheKey });
+  }
+
+  if (uncachedPositions.length === 0) {
+    return results;
+  }
+
+  if (uncachedPositions.length === 1) {
+    const single = uncachedPositions[0];
+    const singleRes = await translatePanel({
+      chapterUrl: normChapterUrl,
+      panelKey: single.normPanelKey,
+      panelIndex: single.item.panelIndex,
+      imageInput: single.item.imageInput ?? single.item.panelBlobOrBuffer,
+      settings: effectiveSettings,
+      glossaryEntries: activeGlossary,
+      previousContext,
+      signal,
+      fetchFn,
+      cacheStore,
+      storageArea,
+      seriesPrefix: resolvedSeriesPrefix,
+      bypassCache,
+    });
+    results[single.pos] = {
+      panelIndex: single.item.panelIndex,
+      panelKey: single.normPanelKey,
+      ...singleRes,
+    };
+    return results;
+  }
+
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+
+  const doStitch = stitchFn ?? stitchPanelsForBatch;
+  const useBubbleSoM = /lite/i.test(String(effectiveSettings.model || ''));
+  const stitchInputs = uncachedPositions.map(({ pos, item }) => ({
+    panelIndex: Number.isInteger(item.panelIndex) ? item.panelIndex : pos,
+    imageInput: item.imageInput ?? item.panelBlobOrBuffer,
+  }));
+
+  const stitched = await doStitch(stitchInputs, {
+    maxWidth: effectiveSettings.maxApiWidth,
+    quality: effectiveSettings.jpegQuality,
+    detectBubbles: useBubbleSoM,
+    ...batchOptions,
+  });
+
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+
+  const apiImageMeta = {
+    width: stitched.width,
+    height: stitched.height,
+    mimeType: stitched.mimeType || 'image/jpeg',
+    byteLength: estimateBase64ByteLength(stitched.base64),
+  };
+
+  const systemPrompt = buildSystemPrompt({
+    styleMode: effectiveSettings.styleMode,
+    skipSfx: effectiveSettings.skipSfx,
+    glossaryEntries: activeGlossary,
+  });
+  const userPrompt = buildUserPrompt({
+    glossaryEntries: activeGlossary,
+    previousContext,
+    styleMode: effectiveSettings.styleMode,
+    skipSfx: effectiveSettings.skipSfx,
+    ...(stitched.detectedBubbles?.length > 0
+      ? { detectedBubbles: stitched.detectedBubbles }
+      : {}),
+  });
+
+  const providerResult = await callVisionProvider({
+    provider: effectiveSettings.provider,
+    settings: effectiveSettings,
+    base64Jpeg: stitched.base64,
+    mimeType: apiImageMeta.mimeType,
+    systemPrompt,
+    userPrompt,
+    signal,
+    fetchFn,
+  });
+
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+
+  const snapped =
+    stitched.detectedBubbles?.length > 0
+      ? snapRegionsToDetectedBubbles(providerResult.regions, stitched.detectedBubbles)
+      : providerResult.regions;
+  const deduped = deduplicateOverlappingRegions(snapped);
+  const perPanelRegionsMap = splitBatchRegionsToPanels(deduped, stitched);
+  const glossaryUpdates = normalizeGlossaryUpdates(providerResult.glossaryUpdates);
+
+  if (isHttpSeriesPrefix(resolvedSeriesPrefix) && glossaryUpdates.length > 0) {
+    await upsertGlossaryEntries(
+      resolvedSeriesPrefix,
+      glossaryUpdates,
+      storageArea,
+      { overwrite: false },
+    );
+  }
+
+  const segmentByIndex = new Map(
+    (stitched.segments || []).map((seg) => [seg.panelIndex, seg]),
+  );
+
+  for (const entry of uncachedPositions) {
+    const idxKey = Number.isInteger(entry.item.panelIndex) ? entry.item.panelIndex : entry.pos;
+    const rawPanelRegions = perPanelRegionsMap.get(idxKey) || [];
+    const regions = filterRegions(rawPanelRegions, {
+      skipSfx: effectiveSettings.skipSfx,
+      styleMode: effectiveSettings.styleMode,
+    });
+    const seg = segmentByIndex.get(idxKey);
+    const origWidth = Number(seg?.origWidth || 0);
+    const origHeight = Number(seg?.origHeight || 0);
+
+    if (entry.cacheKey) {
+      await setCachedPanel(
+        {
+          key: entry.cacheKey,
+          chapterUrl: normChapterUrl,
+          panelKey: entry.normPanelKey,
+          ...(Number.isFinite(entry.item.panelIndex) ? { panelIndex: entry.item.panelIndex } : {}),
+          settingsHash,
+          regions,
+          glossaryUpdates,
+          apiImageMeta,
+          originalWidth: origWidth,
+          originalHeight: origHeight,
+        },
+        cacheStore,
+        { ...(Number.isFinite(maxCacheBytes) ? { maxCacheBytes } : {}) },
+      );
+    }
+
+    results[entry.pos] = {
+      panelIndex: entry.item.panelIndex,
+      panelKey: entry.normPanelKey,
+      regions,
+      glossaryUpdates,
+      fromCache: false,
+      apiImageMeta,
+      originalWidth: origWidth,
+      originalHeight: origHeight,
+      cacheKey: entry.cacheKey,
+      settingsHash,
+    };
+  }
+
+  return results;
 }

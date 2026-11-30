@@ -6,7 +6,10 @@ import { DEFAULT_SETTINGS, computeSettingsHash } from '../shared/constants.js';
 import { getSettings, saveSettings } from '../shared/storage.js';
 import {
   buildPanelCacheKey,
+  clearAllCache,
+  clearCachedSeries,
   deleteCachedPanel,
+  getCacheStats,
   getCachedChapterPanels,
   getCachedPanel,
   normalizeChapterUrl,
@@ -14,11 +17,19 @@ import {
 } from '../shared/cache.js';
 import {
   deriveSeriesPrefix,
+  exportGlossariesJson,
   findMatchingGlossary,
+  importGlossariesJson,
   saveGlossary,
 } from '../shared/glossary.js';
+import {
+  computeViewportPriorityIndices,
+  releaseOffscreenPanelMemory,
+  shouldAbortOnTabEvent,
+} from '../shared/viewportQueue.js';
+import { planPanelBatches } from '../ai/batcher.js';
 import { PROVIDER_DEFAULT_MODELS, isAbortError } from '../ai/providers.js';
-import { translatePanel } from '../ai/translator.js';
+import { translatePanel, translatePanelBatch } from '../ai/translator.js';
 import { loadBundledThaiFonts } from '../render/fontLoader.js';
 import { renderTranslatedPanel } from '../render/canvasRenderer.js';
 
@@ -43,6 +54,14 @@ const els = {
   skipSfxCheckbox: document.getElementById('skip-sfx-checkbox'),
   overlayInPageCheckbox: document.getElementById('overlay-in-page-checkbox'),
   sliceTallPanelsCheckbox: document.getElementById('slice-tall-panels-checkbox'),
+  viewportFirstCheckbox: document.getElementById('viewport-first-checkbox'),
+  smartBatchingCheckbox: document.getElementById('smart-batching-checkbox'),
+  theaterModeCheckbox: document.getElementById('theater-mode-checkbox'),
+  theaterWidthSelect: document.getElementById('theater-width-select'),
+  maxCacheMbInput: document.getElementById('max-cache-mb-input'),
+  cacheStatsSummary: document.getElementById('cache-stats-summary'),
+  cacheSeriesList: document.getElementById('cache-series-list'),
+  cacheClearAllBtn: document.getElementById('cache-clear-all-btn'),
   saveSettingsBtn: document.getElementById('save-settings-btn'),
 
   glossaryPanel: document.getElementById('glossary-panel'),
@@ -53,6 +72,9 @@ const els = {
   glossaryNotesInput: document.getElementById('glossary-notes-input'),
   glossaryAddBtn: document.getElementById('glossary-add-btn'),
   glossaryList: document.getElementById('glossary-list'),
+  glossaryExportBtn: document.getElementById('glossary-export-btn'),
+  glossaryImportBtn: document.getElementById('glossary-import-btn'),
+  glossaryImportInput: document.getElementById('glossary-import-input'),
   glossarySaveBtn: document.getElementById('glossary-save-btn'),
 
   readerContainer: document.getElementById('reader-container'),
@@ -67,6 +89,8 @@ let isShowingOriginal = false;
 let currentAbortController = null;
 let activeRunId = 0;
 let fontRenderGeneration = 0;
+let latestVisibleIndices = [];
+let viewportWakeResolve = null;
 
 function getEffectiveSettings(settings = currentSettings) {
   const hasExplicitModel =
@@ -78,6 +102,18 @@ function getEffectiveSettings(settings = currentSettings) {
     ...settings,
     model: effectiveModel,
   };
+}
+
+function maxCacheBytesFromSettings(settings = currentSettings) {
+  const mb = Number(settings?.maxCacheMb || DEFAULT_SETTINGS.maxCacheMb || 200);
+  return Math.max(1, mb) * 1024 * 1024;
+}
+
+function formatBytes(bytes) {
+  const n = Math.max(0, Number(bytes) || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 function setStatusMessage(message = '', isError = false) {
@@ -116,10 +152,71 @@ function applySettingsToForm(settings) {
   if (els.sliceTallPanelsCheckbox) {
     els.sliceTallPanelsCheckbox.checked = Boolean(settings.sliceTallPanels);
   }
+  if (els.viewportFirstCheckbox) {
+    els.viewportFirstCheckbox.checked = Boolean(settings.viewportFirst);
+  }
+  if (els.smartBatchingCheckbox) {
+    els.smartBatchingCheckbox.checked = Boolean(settings.smartBatching);
+  }
+  if (els.theaterModeCheckbox) {
+    els.theaterModeCheckbox.checked = Boolean(settings.theaterMode);
+  }
+  if (els.theaterWidthSelect) {
+    els.theaterWidthSelect.value = settings.theaterWidth || DEFAULT_SETTINGS.theaterWidth;
+  }
+  if (els.maxCacheMbInput) {
+    els.maxCacheMbInput.value = String(settings.maxCacheMb || DEFAULT_SETTINGS.maxCacheMb);
+  }
   if (['small', 'medium', 'large'].includes(settings.fontSize)) {
     els.fontSizeSelect.value = settings.fontSize;
   } else {
     els.fontSizeSelect.value = 'medium';
+  }
+}
+
+async function refreshCacheStatsUi() {
+  if (!els.cacheStatsSummary || !els.cacheSeriesList) return;
+  try {
+    const stats = await getCacheStats();
+    const evictedNote =
+      stats.evictedBlobRecords > 0
+        ? ` (ประหยัดพื้นที่แล้ว ${stats.evictedBlobRecords} รูป)`
+        : '';
+    els.cacheStatsSummary.textContent =
+      `แคชในเครื่อง: ${stats.totalRecords} รูป • ${formatBytes(stats.totalBytes)}${evictedNote}`;
+
+    els.cacheSeriesList.textContent = '';
+    if (!stats.series.length) {
+      const emptyLi = document.createElement('li');
+      emptyLi.className = 'cache-series-item';
+      const span = document.createElement('span');
+      span.className = 'cache-series-info';
+      span.textContent = 'ยังไม่มีแคชที่บันทึกไว้';
+      emptyLi.appendChild(span);
+      els.cacheSeriesList.appendChild(emptyLi);
+      return;
+    }
+
+    for (const item of stats.series) {
+      const li = document.createElement('li');
+      li.className = 'cache-series-item';
+
+      const info = document.createElement('span');
+      info.className = 'cache-series-info';
+      info.title = item.seriesPrefix;
+      info.textContent = `${item.seriesPrefix} (${item.panelCount} รูป • ${formatBytes(item.totalBytes)})`;
+
+      const clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'cache-clear-series-btn';
+      clearBtn.dataset.seriesPrefix = item.seriesPrefix;
+      clearBtn.textContent = 'ล้างเรื่องนี้';
+
+      li.append(info, clearBtn);
+      els.cacheSeriesList.appendChild(li);
+    }
+  } catch {
+    els.cacheStatsSummary.textContent = 'ไม่สามารถอ่านสถิติแคชได้';
   }
 }
 
@@ -145,6 +242,8 @@ async function syncPanelOverlayToPage(
       showTranslated: !isShowingOriginal,
       completed,
       total,
+      theaterMode: Boolean(currentSettings.theaterMode),
+      theaterWidth: currentSettings.theaterWidth || DEFAULT_SETTINGS.theaterWidth,
     })
     .catch(() => {});
 }
@@ -234,6 +333,35 @@ function blitCanvas(displayCanvas, sourceDrawable, width, height) {
   if (!ctx) return;
   ctx.clearRect(0, 0, width, height);
   ctx.drawImage(sourceDrawable, 0, 0, width, height);
+}
+
+async function ensurePanelOriginalImage(state) {
+  if (!state) return null;
+  if (state.originalImage) return state.originalImage;
+  if (!state.originalBlob && state.panel?.src) {
+    state.originalBlob = await fetchPanelBlob(state.panel, undefined, {
+      referer: currentChapterUrl,
+      tabId: currentTabId,
+    });
+  }
+  if (!state.originalBlob) return null;
+  state.originalImage = await decodeBlobToImage(state.originalBlob);
+  return state.originalImage;
+}
+
+async function ensurePanelTranslatedCanvas(state) {
+  if (!state) return null;
+  if (state.translatedCanvas) return state.translatedCanvas;
+  const origImg = await ensurePanelOriginalImage(state);
+  if (!origImg) return null;
+  const rendered = await renderTranslatedPanel({
+    sourceImage: origImg,
+    regions: state.regions || [],
+    fontScale: currentSettings.fontScale,
+    skipSfx: currentSettings.skipSfx,
+    includeDataUrl: false,
+  });
+  return rendered.canvas;
 }
 
 function buildTranslatedTextAttr(regions) {
@@ -350,7 +478,7 @@ async function tryRestoreCachedChapter(chapterUrl) {
   const records = await getCachedChapterPanels(chapterUrl);
 
   const matching = records.filter(
-    (rec) => rec && rec.settingsHash === expectedHash && rec.originalBlob,
+    (rec) => rec && rec.settingsHash === expectedHash && (rec.originalBlob || rec.panelSrc),
   );
   if (matching.length === 0) {
     return false;
@@ -364,7 +492,21 @@ async function tryRestoreCachedChapter(chapterUrl) {
   for (let idx = 0; idx < matching.length; idx += 1) {
     const rec = matching[idx];
     const panelIndex = Number.isFinite(rec.panelIndex) ? rec.panelIndex : idx;
-    const originalImage = await decodeBlobToImage(rec.originalBlob);
+    let originalBlob = rec.originalBlob;
+    if (!originalBlob && rec.panelSrc) {
+      try {
+        originalBlob = await fetchPanelBlob(
+          { kind: rec.panelKind || 'img', src: rec.panelSrc },
+          undefined,
+          { referer: chapterUrl, tabId: currentTabId },
+        );
+      } catch {
+        continue;
+      }
+    }
+    if (!originalBlob) continue;
+
+    const originalImage = await decodeBlobToImage(originalBlob);
     const regions = Array.isArray(rec.regions) ? rec.regions : [];
     const rendered = await renderTranslatedPanel({
       sourceImage: originalImage,
@@ -377,6 +519,7 @@ async function tryRestoreCachedChapter(chapterUrl) {
     const ui = createPanelCard(panelIndex);
     ui.statusEl.hidden = true;
     ui.card.setAttribute('data-translated-text', buildTranslatedTextAttr(regions));
+    ui.canvas.classList.add('is-revealed');
     blitCanvas(ui.canvas, rendered.canvas, rendered.width, rendered.height);
     els.readerContainer.appendChild(ui.card);
 
@@ -388,7 +531,7 @@ async function tryRestoreCachedChapter(chapterUrl) {
         kind: rec.panelKind || 'img',
         src: rec.panelSrc || '',
       },
-      originalBlob: rec.originalBlob,
+      originalBlob,
       originalImage,
       translatedCanvas: rendered.canvas,
       regions,
@@ -411,6 +554,10 @@ async function tryRestoreCachedChapter(chapterUrl) {
       });
     }
   }
+  releaseOffscreenPanelMemory(panelStates, [0], {
+    keepRadius: 6,
+    overlayInPage: Boolean(currentSettings.overlayInPage),
+  });
   return readyCount > 0;
 }
 
@@ -418,9 +565,12 @@ async function reRenderAllPanelsForFontScale(fontScale) {
   const generation = ++fontRenderGeneration;
   const readyCount = panelStates.filter(Boolean).length;
   for (const state of panelStates) {
-    if (!state || !state.originalImage) continue;
+    if (!state || (!state.originalImage && !state.originalBlob && !state.panel?.src)) continue;
+    const origImg = await ensurePanelOriginalImage(state);
+    if (!origImg || generation !== fontRenderGeneration) return;
+
     const rendered = await renderTranslatedPanel({
-      sourceImage: state.originalImage,
+      sourceImage: origImg,
       regions: state.regions || [],
       fontScale,
       skipSfx: currentSettings.skipSfx,
@@ -438,6 +588,10 @@ async function reRenderAllPanelsForFontScale(fontScale) {
       total: readyCount,
       panelSrc: state.panel?.src || '',
     });
+    releaseOffscreenPanelMemory(panelStates, [state.index], {
+      keepRadius: 6,
+      overlayInPage: Boolean(currentSettings.overlayInPage),
+    });
   }
 }
 
@@ -447,6 +601,7 @@ async function retranslateSinglePanel(panelIndex) {
 
   state.retrying = true;
   state.retryBtn.disabled = true;
+  state.card.classList.add('is-loading');
   state.statusEl.hidden = false;
   state.statusEl.classList.remove('is-error');
   state.statusEl.textContent = 'กำลังแปลภาพนี้ใหม่...';
@@ -457,6 +612,7 @@ async function retranslateSinglePanel(panelIndex) {
     if (!effectiveSettings.apiKey?.trim() && !effectiveSettings.baseUrl?.trim()) {
       els.glossaryPanel.hidden = true;
       els.settingsPanel.hidden = false;
+      await refreshCacheStatsUi();
       throw new Error('กรุณากรอก API Key ในเมนู "ตั้งค่า" ก่อนแปล');
     }
 
@@ -484,21 +640,25 @@ async function retranslateSinglePanel(panelIndex) {
     });
 
     const regions = Array.isArray(result.regions) ? result.regions : [];
-    await setCachedPanel({
-      key: result.cacheKey,
-      chapterUrl: currentChapterUrl,
-      panelKey: state.panelKey,
-      panelIndex: state.index,
-      settingsHash: result.settingsHash,
-      regions,
-      glossaryUpdates: result.glossaryUpdates,
-      apiImageMeta: result.apiImageMeta,
-      originalWidth: state.originalImage.naturalWidth,
-      originalHeight: state.originalImage.naturalHeight,
-      originalBlob: state.originalBlob,
-      panelSrc: state.panel?.src || '',
-      panelKind: state.panel?.kind || 'img',
-    });
+    await setCachedPanel(
+      {
+        key: result.cacheKey,
+        chapterUrl: currentChapterUrl,
+        panelKey: state.panelKey,
+        panelIndex: state.index,
+        settingsHash: result.settingsHash,
+        regions,
+        glossaryUpdates: result.glossaryUpdates,
+        apiImageMeta: result.apiImageMeta,
+        originalWidth: state.originalImage.naturalWidth,
+        originalHeight: state.originalImage.naturalHeight,
+        originalBlob: state.originalBlob,
+        panelSrc: state.panel?.src || '',
+        panelKind: state.panel?.kind || 'img',
+      },
+      undefined,
+      { maxCacheBytes: maxCacheBytesFromSettings(currentSettings) },
+    );
 
     const rendered = await renderTranslatedPanel({
       sourceImage: state.originalImage,
@@ -512,7 +672,9 @@ async function retranslateSinglePanel(panelIndex) {
     state.settingsHash = result.settingsHash;
     state.cacheKey = result.cacheKey;
     state.translatedCanvas = rendered.canvas;
+    state.card.classList.remove('is-loading');
     state.card.setAttribute('data-translated-text', buildTranslatedTextAttr(regions));
+    state.canvas.classList.add('is-revealed');
     state.statusEl.hidden = true;
 
     if (!isShowingOriginal) {
@@ -524,7 +686,12 @@ async function retranslateSinglePanel(panelIndex) {
       total: readyCount,
       panelSrc: state.panel?.src || '',
     });
+    releaseOffscreenPanelMemory(panelStates, [state.index], {
+      keepRadius: 6,
+      overlayInPage: Boolean(currentSettings.overlayInPage),
+    });
   } catch (err) {
+    state.card.classList.remove('is-loading');
     state.statusEl.hidden = false;
     state.statusEl.classList.add('is-error');
     state.statusEl.textContent = `แปลซ้ำไม่สำเร็จ: ${err?.message || String(err)}`;
@@ -545,21 +712,25 @@ async function syncChapterEntriesToHash(completedEntries, targetHash) {
     });
 
     await deleteCachedPanel(oldKey);
-    await setCachedPanel({
-      key: newKey,
-      chapterUrl: item.chapterUrl,
-      panelKey: item.panelKey,
-      panelIndex: item.panelIndex,
-      settingsHash: targetHash,
-      regions: item.regions,
-      glossaryUpdates: item.glossaryUpdates,
-      apiImageMeta: item.apiImageMeta,
-      originalWidth: item.originalWidth,
-      originalHeight: item.originalHeight,
-      originalBlob: item.originalBlob,
-      panelSrc: item.panelSrc,
-      panelKind: item.panelKind,
-    });
+    await setCachedPanel(
+      {
+        key: newKey,
+        chapterUrl: item.chapterUrl,
+        panelKey: item.panelKey,
+        panelIndex: item.panelIndex,
+        settingsHash: targetHash,
+        regions: item.regions,
+        glossaryUpdates: item.glossaryUpdates,
+        apiImageMeta: item.apiImageMeta,
+        originalWidth: item.originalWidth,
+        originalHeight: item.originalHeight,
+        originalBlob: item.originalBlob,
+        panelSrc: item.panelSrc,
+        panelKind: item.panelKind,
+      },
+      undefined,
+      { skipEviction: true },
+    );
 
     item.key = newKey;
     item.settingsHash = targetHash;
@@ -570,6 +741,35 @@ async function syncChapterEntriesToHash(completedEntries, targetHash) {
       state.settingsHash = targetHash;
     }
   }
+}
+
+function wakeViewportWaiter() {
+  if (typeof viewportWakeResolve === 'function') {
+    const fn = viewportWakeResolve;
+    viewportWakeResolve = null;
+    fn();
+  }
+}
+
+function waitForViewportSignal(signal, timeoutMs = 1000) {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (viewportWakeResolve === finish) {
+        viewportWakeResolve = null;
+      }
+      signal?.removeEventListener('abort', finish);
+      resolve();
+    };
+    viewportWakeResolve = finish;
+    signal?.addEventListener('abort', finish, { once: true });
+    timer = setTimeout(finish, timeoutMs);
+  });
 }
 
 async function translateChapter() {
@@ -589,10 +789,12 @@ async function translateChapter() {
   els.toggleOriginalBtn.textContent = 'ดูต้นฉบับ';
   els.readerContainer.textContent = '';
   panelStates = [];
+  latestVisibleIndices = [];
   updateProgress(0, 0);
 
   let total = 0;
   let completed = 0;
+  let viewportObserverStarted = false;
 
   try {
     currentSettings = await getSettings();
@@ -601,6 +803,7 @@ async function translateChapter() {
       setStatusMessage('กรุณากรอก API Key ในเมนู "ตั้งค่า" แล้วกด "บันทึก" ก่อนเริ่มแปล', true);
       els.glossaryPanel.hidden = true;
       els.settingsPanel.hidden = false;
+      await refreshCacheStatsUi();
       return;
     }
 
@@ -625,24 +828,174 @@ async function translateChapter() {
       return;
     }
 
-    const uiCards = panels.map((_, idx) => {
+    const uiCards = panels.map((panel, idx) => {
       const ui = createPanelCard(idx);
+      const panelKey = `${idx}:${panel.kind === 'canvas' ? 'canvas' : panel.src}`;
+      panelStates[idx] = {
+        index: idx,
+        panelKey,
+        panel,
+        originalBlob: null,
+        originalImage: null,
+        translatedCanvas: null,
+        regions: [],
+        settingsHash: '',
+        cacheKey: '',
+        ...ui,
+      };
       els.readerContainer.appendChild(ui.card);
       return ui;
     });
 
     const previousContextLines = [];
     const completedEntriesForSync = [];
+    const completedSet = new Set();
+    const failedSet = new Set();
+    const inFlightSet = new Set();
+    const maxCacheBytes = maxCacheBytesFromSettings(currentSettings);
 
-    for (let i = 0; i < total; i += 1) {
-      if (signal.aborted || runId !== activeRunId) break;
+    async function commitRenderedPanel(
+      i,
+      {
+        panel,
+        panelKey,
+        ui,
+        originalBlob,
+        originalImage,
+        regions,
+        glossaryUpdates,
+        apiImageMeta,
+        finalCacheKey,
+        finalHash,
+        saveCacheRecord = false,
+      },
+    ) {
+      if (signal.aborted || runId !== activeRunId) return;
 
+      if (saveCacheRecord) {
+        await setCachedPanel(
+          {
+            key: finalCacheKey,
+            chapterUrl: currentChapterUrl,
+            panelKey,
+            panelIndex: i,
+            settingsHash: finalHash,
+            regions,
+            glossaryUpdates,
+            apiImageMeta,
+            originalWidth: originalImage.naturalWidth,
+            originalHeight: originalImage.naturalHeight,
+            originalBlob,
+            panelSrc: panel.src,
+            panelKind: panel.kind,
+          },
+          undefined,
+          { maxCacheBytes },
+        );
+      }
+
+      const rendered = await renderTranslatedPanel({
+        sourceImage: originalImage,
+        regions,
+        fontScale: currentSettings.fontScale,
+        skipSfx: currentSettings.skipSfx,
+        includeDataUrl: false,
+      });
+
+      if (signal.aborted || runId !== activeRunId) return;
+
+      ui.card.classList.remove('is-loading');
+      ui.statusEl.hidden = true;
+      ui.card.setAttribute('data-translated-text', buildTranslatedTextAttr(regions));
+      ui.canvas.classList.add('is-revealed');
+      blitCanvas(
+        ui.canvas,
+        isShowingOriginal ? originalImage : rendered.canvas,
+        rendered.width,
+        rendered.height,
+      );
+
+      panelStates[i] = {
+        index: i,
+        panelKey,
+        panel,
+        originalBlob,
+        originalImage,
+        translatedCanvas: rendered.canvas,
+        regions,
+        settingsHash: finalHash,
+        cacheKey: finalCacheKey,
+        ...ui,
+      };
+
+      for (const r of regions) {
+        if (typeof r?.thaiText === 'string' && r.thaiText.trim()) {
+          previousContextLines.push(r.thaiText.trim());
+        }
+      }
+
+      completedEntriesForSync.push({
+        key: finalCacheKey,
+        chapterUrl: currentChapterUrl,
+        panelKey,
+        panelIndex: i,
+        settingsHash: finalHash,
+        regions,
+        glossaryUpdates,
+        apiImageMeta,
+        originalWidth: originalImage.naturalWidth,
+        originalHeight: originalImage.naturalHeight,
+        originalBlob,
+        panelSrc: panel.src,
+        panelKind: panel.kind,
+      });
+
+      const postGlossary = await findMatchingGlossary(currentChapterUrl);
+      const postHash = computeSettingsHash(effectiveSettings, postGlossary.entries);
+      if (postHash !== finalHash) {
+        await syncChapterEntriesToHash(completedEntriesForSync, postHash);
+      }
+
+      completedSet.add(i);
+      completed = completedSet.size;
+      updateProgress(completed, total);
+      await syncPanelOverlayToPage(i, rendered.canvas, {
+        completed,
+        total,
+        panelSrc: panel.src || '',
+      });
+
+      releaseOffscreenPanelMemory(panelStates, [i], {
+        keepRadius: 6,
+        overlayInPage: Boolean(currentSettings.overlayInPage),
+      });
+    }
+
+    async function processSinglePanel(i) {
+      if (signal.aborted || runId !== activeRunId) return;
+      if (completedSet.has(i) || failedSet.has(i) || inFlightSet.has(i)) return;
+
+      inFlightSet.add(i);
       const panel = panels[i];
       const ui = uiCards[i];
       const panelKey = `${i}:${panel.kind === 'canvas' ? 'canvas' : panel.src}`;
+
+      ui.card.classList.add('is-loading');
       ui.statusEl.hidden = false;
       ui.statusEl.classList.remove('is-error');
       ui.statusEl.textContent = 'กำลังแปลภาพนี้...';
+
+      if (currentSettings.overlayInPage && Number.isInteger(currentTabId)) {
+        chrome.runtime
+          .sendMessage({
+            type: 'MARK_PANEL_LOADING',
+            tabId: currentTabId,
+            panelIndex: i,
+            completed,
+            total,
+          })
+          .catch(() => {});
+      }
 
       try {
         const preGlossary = await findMatchingGlossary(currentChapterUrl);
@@ -660,6 +1013,7 @@ async function translateChapter() {
         let apiImageMeta = null;
         let finalCacheKey = expectedCacheKey;
         let finalHash = preHash;
+        let saveCacheRecord = false;
 
         const existingCache = await getCachedPanel(expectedCacheKey);
         if (existingCache && existingCache.originalBlob) {
@@ -670,15 +1024,30 @@ async function translateChapter() {
             ? existingCache.glossaryUpdates
             : [];
           apiImageMeta = existingCache.apiImageMeta ?? null;
+        } else if (existingCache && Array.isArray(existingCache.regions)) {
+          // Metadata-only hit after LRU blob eviction: re-fetch raw image with 0 Vision AI calls
+          originalBlob = await fetchPanelBlob(panel, signal, {
+            referer: currentChapterUrl,
+            tabId: currentTabId,
+          });
+          if (signal.aborted || runId !== activeRunId) return;
+          originalImage = await decodeBlobToImage(originalBlob);
+          if (signal.aborted || runId !== activeRunId) return;
+          regions = existingCache.regions;
+          glossaryUpdates = Array.isArray(existingCache.glossaryUpdates)
+            ? existingCache.glossaryUpdates
+            : [];
+          apiImageMeta = existingCache.apiImageMeta ?? null;
+          saveCacheRecord = true;
         } else {
           originalBlob = await fetchPanelBlob(panel, signal, {
             referer: currentChapterUrl,
             tabId: currentTabId,
           });
-          if (signal.aborted || runId !== activeRunId) break;
+          if (signal.aborted || runId !== activeRunId) return;
 
           originalImage = await decodeBlobToImage(originalBlob);
-          if (signal.aborted || runId !== activeRunId) break;
+          if (signal.aborted || runId !== activeRunId) return;
 
           const result = await translatePanel({
             chapterUrl: currentChapterUrl,
@@ -691,8 +1060,7 @@ async function translateChapter() {
             previousContext: previousContextLines.slice(-6).join('\n'),
             signal,
           });
-
-          if (signal.aborted || runId !== activeRunId) break;
+          if (signal.aborted || runId !== activeRunId) return;
 
           regions = Array.isArray(result.regions) ? result.regions : [];
           glossaryUpdates = Array.isArray(result.glossaryUpdates)
@@ -701,113 +1069,248 @@ async function translateChapter() {
           apiImageMeta = result.apiImageMeta ?? null;
           finalCacheKey = result.cacheKey || expectedCacheKey;
           finalHash = result.settingsHash || preHash;
-
-          await setCachedPanel({
-            key: finalCacheKey,
-            chapterUrl: currentChapterUrl,
-            panelKey,
-            panelIndex: i,
-            settingsHash: finalHash,
-            regions,
-            glossaryUpdates,
-            apiImageMeta,
-            originalWidth: originalImage.naturalWidth,
-            originalHeight: originalImage.naturalHeight,
-            originalBlob,
-            panelSrc: panel.src,
-            panelKind: panel.kind,
-          });
+          saveCacheRecord = true;
         }
 
-        if (signal.aborted || runId !== activeRunId) break;
-
-        const rendered = await renderTranslatedPanel({
-          sourceImage: originalImage,
-          regions,
-          fontScale: currentSettings.fontScale,
-          skipSfx: currentSettings.skipSfx,
-          includeDataUrl: false,
-        });
-
-        if (signal.aborted || runId !== activeRunId) break;
-
-        ui.statusEl.hidden = true;
-        ui.card.setAttribute('data-translated-text', buildTranslatedTextAttr(regions));
-        blitCanvas(
-          ui.canvas,
-          isShowingOriginal ? originalImage : rendered.canvas,
-          rendered.width,
-          rendered.height,
-        );
-
-        panelStates[i] = {
-          index: i,
-          panelKey,
+        await commitRenderedPanel(i, {
           panel,
+          panelKey,
+          ui,
           originalBlob,
           originalImage,
-          translatedCanvas: rendered.canvas,
-          regions,
-          settingsHash: finalHash,
-          cacheKey: finalCacheKey,
-          ...ui,
-        };
-
-        for (const r of regions) {
-          if (typeof r?.thaiText === 'string' && r.thaiText.trim()) {
-            previousContextLines.push(r.thaiText.trim());
-          }
-        }
-
-        const cacheRecordMeta = {
-          key: finalCacheKey,
-          chapterUrl: currentChapterUrl,
-          panelKey,
-          panelIndex: i,
-          settingsHash: finalHash,
           regions,
           glossaryUpdates,
           apiImageMeta,
-          originalWidth: originalImage.naturalWidth,
-          originalHeight: originalImage.naturalHeight,
-          originalBlob,
-          panelSrc: panel.src,
-          panelKind: panel.kind,
-        };
-        completedEntriesForSync.push(cacheRecordMeta);
-
-        const postGlossary = await findMatchingGlossary(currentChapterUrl);
-        const postHash = computeSettingsHash(effectiveSettings, postGlossary.entries);
-        if (postHash !== finalHash) {
-          await syncChapterEntriesToHash(completedEntriesForSync, postHash);
-        }
-
-        completed += 1;
-        updateProgress(completed, total);
-        await syncPanelOverlayToPage(i, rendered.canvas, {
-          completed,
-          total,
-          panelSrc: panel.src || '',
+          finalCacheKey,
+          finalHash,
+          saveCacheRecord,
         });
       } catch (err) {
         if (isAbortError(err) || signal.aborted || runId !== activeRunId) {
-          break;
+          ui.card.classList.remove('is-loading');
+          return;
         }
-        panelStates[i] = {
-          index: i,
-          panelKey,
-          panel,
-          originalBlob: null,
-          originalImage: null,
-          translatedCanvas: null,
-          regions: [],
-          settingsHash: '',
-          cacheKey: '',
-          ...ui,
-        };
+        failedSet.add(i);
+        ui.card.classList.remove('is-loading');
         ui.statusEl.hidden = false;
         ui.statusEl.classList.add('is-error');
         ui.statusEl.textContent = `เกิดข้อผิดพลาด: ${err?.message || String(err)}`;
+      } finally {
+        inFlightSet.delete(i);
+      }
+    }
+
+    async function processBatchPanels(batchPanels) {
+      if (!Array.isArray(batchPanels) || batchPanels.length === 0) return;
+      if (batchPanels.length === 1) {
+        await processSinglePanel(batchPanels[0].index);
+        return;
+      }
+
+      const preGlossary = await findMatchingGlossary(currentChapterUrl);
+      const preHash = computeSettingsHash(effectiveSettings, preGlossary.entries);
+      const uncached = [];
+
+      for (const panel of batchPanels) {
+        if (signal.aborted || runId !== activeRunId) return;
+        const i = panel.index;
+        if (completedSet.has(i) || failedSet.has(i) || inFlightSet.has(i)) continue;
+        const panelKey = `${i}:${panel.kind === 'canvas' ? 'canvas' : panel.src}`;
+        const expectedCacheKey = buildPanelCacheKey({
+          chapterUrl: currentChapterUrl,
+          panelKey,
+          settingsHash: preHash,
+        });
+        const existingCache = await getCachedPanel(expectedCacheKey);
+        if (existingCache) {
+          await processSinglePanel(i);
+        } else {
+          uncached.push({ index: i, panel, panelKey, ui: uiCards[i] });
+        }
+      }
+
+      if (uncached.length === 0 || signal.aborted || runId !== activeRunId) return;
+      if (uncached.length === 1) {
+        await processSinglePanel(uncached[0].index);
+        return;
+      }
+
+      for (const entry of uncached) {
+        inFlightSet.add(entry.index);
+        entry.ui.card.classList.add('is-loading');
+        entry.ui.statusEl.hidden = false;
+        entry.ui.statusEl.classList.remove('is-error');
+        entry.ui.statusEl.textContent = 'กำลังแปลแบบรวมกลุ่ม...';
+        if (currentSettings.overlayInPage && Number.isInteger(currentTabId)) {
+          chrome.runtime
+            .sendMessage({
+              type: 'MARK_PANEL_LOADING',
+              tabId: currentTabId,
+              panelIndex: entry.index,
+              completed,
+              total,
+            })
+            .catch(() => {});
+        }
+      }
+
+      try {
+        for (const entry of uncached) {
+          if (signal.aborted || runId !== activeRunId) return;
+          entry.originalBlob = await fetchPanelBlob(entry.panel, signal, {
+            referer: currentChapterUrl,
+            tabId: currentTabId,
+          });
+          if (signal.aborted || runId !== activeRunId) return;
+          entry.originalImage = await decodeBlobToImage(entry.originalBlob);
+        }
+
+        const batchResults = await translatePanelBatch({
+          chapterUrl: currentChapterUrl,
+          items: uncached.map((entry) => ({
+            panelIndex: entry.index,
+            panelKey: entry.panelKey,
+            imageInput: entry.originalBlob,
+          })),
+          settings: effectiveSettings,
+          glossaryEntries: preGlossary.entries,
+          seriesPrefix: preGlossary.seriesPrefix,
+          previousContext: previousContextLines.slice(-6).join('\n'),
+          signal,
+          maxCacheBytes,
+        });
+        if (signal.aborted || runId !== activeRunId) return;
+
+        for (let idx = 0; idx < uncached.length; idx += 1) {
+          const entry = uncached[idx];
+          const res = batchResults[idx] || {};
+          await commitRenderedPanel(entry.index, {
+            panel: entry.panel,
+            panelKey: entry.panelKey,
+            ui: entry.ui,
+            originalBlob: entry.originalBlob,
+            originalImage: entry.originalImage,
+            regions: Array.isArray(res.regions) ? res.regions : [],
+            glossaryUpdates: Array.isArray(res.glossaryUpdates) ? res.glossaryUpdates : [],
+            apiImageMeta: res.apiImageMeta ?? null,
+            finalCacheKey: res.cacheKey || buildPanelCacheKey({
+              chapterUrl: currentChapterUrl,
+              panelKey: entry.panelKey,
+              settingsHash: preHash,
+            }),
+            finalHash: res.settingsHash || preHash,
+            saveCacheRecord: true,
+          });
+        }
+      } catch (err) {
+        if (isAbortError(err) || signal.aborted || runId !== activeRunId) {
+          for (const entry of uncached) {
+            entry.ui.card.classList.remove('is-loading');
+          }
+          return;
+        }
+        for (const entry of uncached) {
+          failedSet.add(entry.index);
+          entry.ui.card.classList.remove('is-loading');
+          entry.ui.statusEl.hidden = false;
+          entry.ui.statusEl.classList.add('is-error');
+          entry.ui.statusEl.textContent = `เกิดข้อผิดพลาด: ${err?.message || String(err)}`;
+        }
+      } finally {
+        for (const entry of uncached) {
+          inFlightSet.delete(entry.index);
+        }
+      }
+    }
+
+    if (!effectiveSettings.viewportFirst) {
+      if (!effectiveSettings.smartBatching) {
+        for (let i = 0; i < total; i += 1) {
+          if (signal.aborted || runId !== activeRunId) break;
+          await processSinglePanel(i);
+        }
+      } else {
+        const batches = planPanelBatches(panels, { maxWidth: effectiveSettings.maxApiWidth });
+        for (const batch of batches) {
+          if (signal.aborted || runId !== activeRunId) break;
+          if (batch.isBatched) {
+            await processBatchPanels(batch.panels);
+          } else {
+            await processSinglePanel(batch.panels[0].index);
+          }
+        }
+      }
+    } else {
+      viewportObserverStarted = true;
+      const startResp = await chrome.runtime
+        .sendMessage({ type: 'START_VIEWPORT_OBSERVER', tabId: currentTabId })
+        .catch(() => ({ indices: [] }));
+      if (Array.isArray(startResp?.indices)) {
+        latestVisibleIndices = startResp.indices;
+      }
+
+      while (
+        completedSet.size + failedSet.size < total &&
+        !signal.aborted &&
+        runId === activeRunId
+      ) {
+        let priorityIndices = computeViewportPriorityIndices({
+          totalPanels: total,
+          visibleIndices: latestVisibleIndices,
+          completedSet,
+          failedSet,
+          inFlightSet,
+          prefetchAhead: effectiveSettings.prefetchAhead,
+        });
+
+        if (priorityIndices.length === 0) {
+          const visResp = await chrome.runtime
+            .sendMessage({ type: 'GET_VISIBLE_PANELS', tabId: currentTabId })
+            .catch(() => ({ indices: [] }));
+          if (Array.isArray(visResp?.indices)) {
+            latestVisibleIndices = visResp.indices;
+          }
+          priorityIndices = computeViewportPriorityIndices({
+            totalPanels: total,
+            visibleIndices: latestVisibleIndices,
+            completedSet,
+            failedSet,
+            inFlightSet,
+            prefetchAhead: effectiveSettings.prefetchAhead,
+          });
+          if (priorityIndices.length === 0) {
+            setStatusMessage(
+              `แปลภาพที่กำลังอ่านครบแล้ว (${completedSet.size} / ${total} รูป) — เลื่อนหน้าเพื่อแปลต่อ`,
+            );
+            await waitForViewportSignal(signal, 900);
+            continue;
+          }
+        }
+
+        setStatusMessage('');
+
+        if (effectiveSettings.smartBatching && priorityIndices.length >= 2) {
+          const orderedTargets = priorityIndices
+            .map((idx) => panels[idx])
+            .filter(Boolean);
+          const planned = planPanelBatches(orderedTargets, {
+            maxWidth: effectiveSettings.maxApiWidth,
+          });
+          const firstBatch = planned[0];
+          if (firstBatch?.isBatched) {
+            await processBatchPanels(firstBatch.panels);
+            continue;
+          }
+        }
+
+        const nextIdx = priorityIndices[0];
+        if (Number.isInteger(nextIdx)) {
+          await processSinglePanel(nextIdx);
+        }
+      }
+
+      if (!signal.aborted && runId === activeRunId && completedSet.size + failedSet.size >= total) {
+        setStatusMessage('');
       }
     }
 
@@ -815,6 +1318,12 @@ async function translateChapter() {
       updateProgress(completed, total, '(หยุดแล้ว)');
     }
   } finally {
+    if (viewportObserverStarted && Number.isInteger(currentTabId)) {
+      chrome.runtime
+        .sendMessage({ type: 'STOP_VIEWPORT_OBSERVER', tabId: currentTabId })
+        .catch(() => {});
+    }
+    wakeViewportWaiter();
     if (runId === activeRunId) {
       els.translateBtn.disabled = false;
       els.stopBtn.disabled = true;
@@ -827,10 +1336,13 @@ async function translateChapter() {
 }
 
 function wireEvents() {
-  els.settingsToggleBtn.addEventListener('click', () => {
+  els.settingsToggleBtn.addEventListener('click', async () => {
     const willShow = els.settingsPanel.hidden;
     els.glossaryPanel.hidden = true;
     els.settingsPanel.hidden = !willShow;
+    if (willShow) {
+      await refreshCacheStatsUi();
+    }
   });
 
   els.glossaryToggleBtn.addEventListener('click', () => {
@@ -849,8 +1361,27 @@ function wireEvents() {
     }
   });
 
+  els.cacheSeriesList?.addEventListener('click', async (event) => {
+    const btn = event.target.closest('.cache-clear-series-btn');
+    if (!btn) return;
+    const prefix = btn.dataset.seriesPrefix;
+    if (!prefix) return;
+    await clearCachedSeries(prefix);
+    await refreshCacheStatsUi();
+    setStatusMessage(`ล้างแคชของ ${prefix} แล้ว`);
+  });
+
+  els.cacheClearAllBtn?.addEventListener('click', async () => {
+    await clearAllCache();
+    await refreshCacheStatsUi();
+    setStatusMessage('ล้างแคชทั้งหมดในเครื่องแล้ว');
+  });
+
   els.saveSettingsBtn.addEventListener('click', async () => {
     const prevOverlay = Boolean(currentSettings.overlayInPage);
+    const prevTheater = Boolean(currentSettings.theaterMode);
+    const prevWidth = currentSettings.theaterWidth;
+
     currentSettings = await saveSettings({
       provider: els.providerSelect.value,
       apiKey: els.apiKeyInput.value,
@@ -860,16 +1391,36 @@ function wireEvents() {
       skipSfx: els.skipSfxCheckbox.checked,
       overlayInPage: els.overlayInPageCheckbox ? els.overlayInPageCheckbox.checked : true,
       sliceTallPanels: els.sliceTallPanelsCheckbox ? els.sliceTallPanelsCheckbox.checked : false,
+      viewportFirst: els.viewportFirstCheckbox ? els.viewportFirstCheckbox.checked : false,
+      smartBatching: els.smartBatchingCheckbox ? els.smartBatchingCheckbox.checked : false,
+      theaterMode: els.theaterModeCheckbox ? els.theaterModeCheckbox.checked : false,
+      theaterWidth: els.theaterWidthSelect ? els.theaterWidthSelect.value : DEFAULT_SETTINGS.theaterWidth,
+      maxCacheMb: els.maxCacheMbInput ? els.maxCacheMbInput.value : DEFAULT_SETTINGS.maxCacheMb,
       fontSize: els.fontSizeSelect.value,
     });
     applySettingsToForm(currentSettings);
     els.settingsPanel.hidden = true;
+
     if (prevOverlay && !currentSettings.overlayInPage && Number.isInteger(currentTabId)) {
       chrome.runtime
         .sendMessage({
           type: 'TOGGLE_IN_PAGE_OVERLAY',
           tabId: currentTabId,
           showOriginal: true,
+        })
+        .catch(() => {});
+    }
+
+    if (
+      (prevTheater !== currentSettings.theaterMode || prevWidth !== currentSettings.theaterWidth) &&
+      Number.isInteger(currentTabId)
+    ) {
+      chrome.runtime
+        .sendMessage({
+          type: 'APPLY_THEATER_MODE',
+          tabId: currentTabId,
+          enabled: Boolean(currentSettings.theaterMode),
+          width: currentSettings.theaterWidth || DEFAULT_SETTINGS.theaterWidth,
         })
         .catch(() => {});
     }
@@ -917,6 +1468,57 @@ function wireEvents() {
     }
   });
 
+  els.glossaryExportBtn?.addEventListener('click', async () => {
+    try {
+      const jsonText = await exportGlossariesJson();
+      const blob = new Blob([jsonText], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'thai-manga-glossary.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setStatusMessage('ส่งออกไฟล์คลังคำศัพท์ JSON แล้ว');
+    } catch (err) {
+      setStatusMessage(`ส่งออกคำศัพท์ไม่สำเร็จ: ${err?.message || String(err)}`, true);
+    }
+  });
+
+  els.glossaryImportBtn?.addEventListener('click', () => {
+    if (els.glossaryImportInput) {
+      els.glossaryImportInput.value = '';
+      els.glossaryImportInput.click();
+    }
+  });
+
+  els.glossaryImportInput?.addEventListener('change', async () => {
+    const file = els.glossaryImportInput.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const fallbackPrefix =
+        els.glossaryPrefixInput.value.trim() || deriveSeriesPrefix(currentChapterUrl);
+      const summary = await importGlossariesJson(text, undefined, {
+        fallbackSeriesPrefix: fallbackPrefix,
+      });
+      if (currentChapterUrl) {
+        const matched = await findMatchingGlossary(currentChapterUrl);
+        els.glossaryPrefixInput.value = matched.seriesPrefix || fallbackPrefix;
+        glossaryDraftEntries = Array.isArray(matched.entries)
+          ? matched.entries.map((e) => ({ ...e }))
+          : [];
+        renderGlossaryList();
+      }
+      setStatusMessage(
+        `นำเข้าคำศัพท์ ${summary.importedEntryCount} คำ (${summary.importedSeriesCount} เรื่อง) สำเร็จ`,
+      );
+    } catch (err) {
+      setStatusMessage(`นำเข้าคำศัพท์ไม่สำเร็จ: ${err?.message || String(err)}`, true);
+    }
+  });
+
   els.glossarySaveBtn.addEventListener('click', async () => {
     const prefix =
       els.glossaryPrefixInput.value.trim() || deriveSeriesPrefix(currentChapterUrl);
@@ -937,21 +1539,10 @@ function wireEvents() {
     currentAbortController?.abort();
   });
 
-  els.toggleOriginalBtn.addEventListener('click', () => {
+  els.toggleOriginalBtn.addEventListener('click', async () => {
     isShowingOriginal = !isShowingOriginal;
     els.toggleOriginalBtn.textContent = isShowingOriginal ? 'ดูฉบับแปล' : 'ดูต้นฉบับ';
-    for (const state of panelStates) {
-      if (!state || !state.originalImage) continue;
-      const drawable = isShowingOriginal
-        ? state.originalImage
-        : state.translatedCanvas || state.originalImage;
-      blitCanvas(
-        state.canvas,
-        drawable,
-        state.originalImage.naturalWidth,
-        state.originalImage.naturalHeight,
-      );
-    }
+
     if (currentSettings.overlayInPage && Number.isInteger(currentTabId)) {
       chrome.runtime
         .sendMessage({
@@ -961,7 +1552,45 @@ function wireEvents() {
         })
         .catch(() => {});
     }
+
+    for (const state of panelStates) {
+      if (!state || (!state.originalImage && !state.originalBlob && !state.panel?.src)) continue;
+      const drawable = isShowingOriginal
+        ? await ensurePanelOriginalImage(state)
+        : state.translatedCanvas || (await ensurePanelTranslatedCanvas(state));
+      if (!drawable) continue;
+      const w = state.originalImage?.naturalWidth || drawable.width;
+      const h = state.originalImage?.naturalHeight || drawable.height;
+      blitCanvas(state.canvas, drawable, w, h);
+    }
   });
+
+  if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage?.addListener) {
+    chrome.runtime.onMessage.addListener((msg, sender) => {
+      if (msg?.type === 'VIEWPORT_PANELS_CHANGED') {
+        if (
+          !sender?.tab?.id ||
+          !Number.isInteger(currentTabId) ||
+          sender.tab.id === currentTabId
+        ) {
+          latestVisibleIndices = Array.isArray(msg.indices) ? msg.indices : [];
+          wakeViewportWaiter();
+        }
+      } else if (msg?.type === 'CHAPTER_TAB_CHANGED' && currentAbortController) {
+        const shouldAbort = shouldAbortOnTabEvent({
+          trackedTabId: currentTabId,
+          trackedChapterUrl: currentChapterUrl,
+          eventType: msg.reason === 'closed' ? 'removed' : 'updated',
+          tabId: msg.tabId,
+          newUrl: msg.url,
+        });
+        if (shouldAbort) {
+          setStatusMessage('หยุดคิวแปลอัตโนมัติเนื่องจากเปลี่ยนหน้าหรือปิดแท็บ');
+          currentAbortController.abort();
+        }
+      }
+    });
+  }
 }
 
 async function init() {

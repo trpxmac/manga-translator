@@ -4,9 +4,39 @@
  * in-memory adapter for Node.js unit tests.
  */
 
+import { deriveSeriesPrefix } from './glossary.js';
+
 const DB_NAME = 'manga_translator_cache';
 const STORE_NAME = 'panels';
 const DB_VERSION = 1;
+export const DEFAULT_MAX_CACHE_BYTES = 200 * 1024 * 1024;
+const TEXT_ENCODER = new TextEncoder();
+
+export function estimateRecordBlobBytes(record) {
+  if (!record || typeof record !== 'object') return 0;
+  const blob = record.originalBlob;
+  if (blob) {
+    if (Number.isFinite(blob.size) && blob.size >= 0) return blob.size;
+    if (Number.isFinite(blob.byteLength) && blob.byteLength >= 0) return blob.byteLength;
+    if (typeof blob === 'string') return blob.length;
+    if (Number.isFinite(record.blobBytes) && record.blobBytes > 0) return record.blobBytes;
+  }
+  return 0;
+}
+
+export function estimateRecordTotalBytes(record) {
+  if (!record || typeof record !== 'object') return 0;
+  const blobBytes = estimateRecordBlobBytes(record);
+  const metaCopy = { ...record };
+  delete metaCopy.originalBlob;
+  let metaBytes = 0;
+  try {
+    metaBytes = TEXT_ENCODER.encode(JSON.stringify(metaCopy)).length;
+  } catch {
+    metaBytes = 512;
+  }
+  return blobBytes + metaBytes;
+}
 
 function cloneRecord(value) {
   if (value === undefined || value === null) return value;
@@ -103,6 +133,10 @@ export function createMemoryCacheStore() {
 
     async count() {
       return records.size;
+    },
+
+    async getAll() {
+      return Array.from(records.values(), (rec) => cloneRecord(rec));
     },
   };
 }
@@ -297,6 +331,14 @@ export function createIndexedDbCacheStore({
       await transactionDone(tx);
       return count;
     },
+
+    async getAll() {
+      const db = await openDb();
+      const tx = db.transaction(storeName, 'readonly');
+      const results = await requestToPromise(tx.objectStore(storeName).getAll());
+      await transactionDone(tx);
+      return Array.isArray(results) ? results : [];
+    },
   };
 }
 
@@ -328,10 +370,93 @@ export async function getCachedPanel(key, store) {
 }
 
 /**
+ * Evicts `originalBlob` from oldest cached panel records (LRU by `lastAccessedAt`
+ * / `updatedAt`) when total blob bytes exceed `maxCacheBytes`, while preserving
+ * `regions` and metadata so cached translations remain usable without API calls.
+ */
+export async function evictOldBlobsToLimit(
+  maxCacheBytes = DEFAULT_MAX_CACHE_BYTES,
+  store,
+  { protectKeys = [] } = {},
+) {
+  const resolved = resolveCacheStore(store);
+  if (typeof resolved.getAll !== 'function') {
+    return { evictedCount: 0, freedBytes: 0, remainingBlobBytes: 0 };
+  }
+  const limit = Number.isFinite(maxCacheBytes) && maxCacheBytes > 0
+    ? maxCacheBytes
+    : DEFAULT_MAX_CACHE_BYTES;
+
+  const all = await resolved.getAll();
+  const blobRecords = [];
+  let totalBlobBytes = 0;
+
+  for (const rec of all) {
+    if (!rec) continue;
+    const blobBytes = estimateRecordBlobBytes(rec);
+    if (blobBytes > 0) {
+      totalBlobBytes += blobBytes;
+      blobRecords.push({ rec, blobBytes });
+    }
+  }
+
+  if (totalBlobBytes <= limit) {
+    return {
+      evictedCount: 0,
+      freedBytes: 0,
+      remainingBlobBytes: totalBlobBytes,
+    };
+  }
+
+  const protectSet = new Set(
+    (Array.isArray(protectKeys) ? protectKeys : []).map((k) => String(k)),
+  );
+  const candidates = blobRecords
+    .filter(({ rec }) => !protectSet.has(String(rec.key)))
+    .sort((a, b) => {
+      const aTime = Number.isFinite(a.rec.lastAccessedAt)
+        ? a.rec.lastAccessedAt
+        : Number(a.rec.updatedAt || 0);
+      const bTime = Number.isFinite(b.rec.lastAccessedAt)
+        ? b.rec.lastAccessedAt
+        : Number(b.rec.updatedAt || 0);
+      if (aTime !== bTime) return aTime - bTime;
+      const aUpd = Number(a.rec.updatedAt || 0);
+      const bUpd = Number(b.rec.updatedAt || 0);
+      if (aUpd !== bUpd) return aUpd - bUpd;
+      return String(a.rec.key).localeCompare(String(b.rec.key));
+    });
+
+  let evictedCount = 0;
+  let freedBytes = 0;
+  let remainingBlobBytes = totalBlobBytes;
+
+  for (const { rec, blobBytes } of candidates) {
+    if (remainingBlobBytes <= limit) break;
+    const stripped = {
+      ...rec,
+      originalBlob: null,
+      blobBytes: 0,
+      blobEvicted: true,
+    };
+    await resolved.set(stripped);
+    evictedCount += 1;
+    freedBytes += blobBytes;
+    remainingBlobBytes = Math.max(0, remainingBlobBytes - blobBytes);
+  }
+
+  return {
+    evictedCount,
+    freedBytes,
+    remainingBlobBytes,
+  };
+}
+
+/**
  * Stores a translated panel entry in cache. Computes `key` if omitted using
  * `{ chapterUrl, panelKey, settingsHash }`.
  */
-export async function setCachedPanel(entry, store) {
+export async function setCachedPanel(entry, store, options = {}) {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
     throw new TypeError('setCachedPanel requires an entry object');
   }
@@ -346,6 +471,8 @@ export async function setCachedPanel(entry, store) {
 
   const key =
     explicitKey || buildPanelCacheKey({ chapterUrl, panelKey, settingsHash });
+  const updatedAt = Number.isFinite(entry.updatedAt) ? entry.updatedAt : Date.now();
+  const blobBytes = estimateRecordBlobBytes(entry);
 
   const record = {
     ...entry,
@@ -356,11 +483,23 @@ export async function setCachedPanel(entry, store) {
     regions: Array.isArray(entry.regions) ? cloneRecord(entry.regions) : [],
     originalWidth: Number.isFinite(entry.originalWidth) ? entry.originalWidth : 0,
     originalHeight: Number.isFinite(entry.originalHeight) ? entry.originalHeight : 0,
-    updatedAt: Number.isFinite(entry.updatedAt) ? entry.updatedAt : Date.now(),
+    updatedAt,
+    lastAccessedAt: Number.isFinite(entry.lastAccessedAt) ? entry.lastAccessedAt : updatedAt,
+    blobBytes,
   };
 
   const resolved = resolveCacheStore(store);
-  return await resolved.set(record);
+  const saved = await resolved.set(record);
+
+  if (!options?.skipEviction && options?.maxCacheBytes !== 0) {
+    const maxBytes =
+      Number.isFinite(options?.maxCacheBytes) && options.maxCacheBytes > 0
+        ? options.maxCacheBytes
+        : DEFAULT_MAX_CACHE_BYTES;
+    await evictOldBlobsToLimit(maxBytes, resolved, { protectKeys: [record.key] });
+  }
+
+  return saved;
 }
 
 /**
@@ -399,4 +538,98 @@ export async function clearCachedChapter(chapterUrl, store) {
 export async function clearAllCache(store) {
   const resolved = resolveCacheStore(store);
   await resolved.clear();
+}
+
+/**
+ * Returns aggregated cache size & per-series breakdown.
+ */
+export async function getCacheStats(store) {
+  const resolved = resolveCacheStore(store);
+  const all = typeof resolved.getAll === 'function' ? await resolved.getAll() : [];
+  const seriesMap = new Map();
+  let totalBytes = 0;
+  let totalBlobBytes = 0;
+  let evictedBlobRecords = 0;
+
+  for (const rec of all) {
+    if (!rec) continue;
+    const blobBytes = estimateRecordBlobBytes(rec);
+    const recTotal = estimateRecordTotalBytes(rec);
+    totalBytes += recTotal;
+    totalBlobBytes += blobBytes;
+    if (rec.blobEvicted || blobBytes === 0) {
+      if (rec.blobEvicted) evictedBlobRecords += 1;
+    }
+
+    const seriesPrefix = deriveSeriesPrefix(rec.chapterUrl) || rec.chapterUrl || 'unknown';
+    let bucket = seriesMap.get(seriesPrefix);
+    if (!bucket) {
+      bucket = {
+        seriesPrefix,
+        chapters: new Set(),
+        panelCount: 0,
+        totalBytes: 0,
+        blobBytes: 0,
+        latestUpdatedAt: 0,
+      };
+      seriesMap.set(seriesPrefix, bucket);
+    }
+    if (rec.chapterUrl) {
+      bucket.chapters.add(rec.chapterUrl);
+    }
+    bucket.panelCount += 1;
+    bucket.totalBytes += recTotal;
+    bucket.blobBytes += blobBytes;
+    if (Number.isFinite(rec.updatedAt) && rec.updatedAt > bucket.latestUpdatedAt) {
+      bucket.latestUpdatedAt = rec.updatedAt;
+    }
+  }
+
+  const series = Array.from(seriesMap.values())
+    .map((bucket) => ({
+      seriesPrefix: bucket.seriesPrefix,
+      chapterCount: bucket.chapters.size,
+      panelCount: bucket.panelCount,
+      totalBytes: bucket.totalBytes,
+      blobBytes: bucket.blobBytes,
+      latestUpdatedAt: bucket.latestUpdatedAt,
+    }))
+    .sort((a, b) => b.totalBytes - a.totalBytes || b.latestUpdatedAt - a.latestUpdatedAt);
+
+  return {
+    totalRecords: all.length,
+    totalBytes,
+    totalBlobBytes,
+    totalMetaBytes: Math.max(0, totalBytes - totalBlobBytes),
+    evictedBlobRecords,
+    series,
+  };
+}
+
+/**
+ * Deletes all cached panel records belonging to `seriesPrefix`.
+ */
+export async function clearCachedSeries(seriesPrefix, store) {
+  const normPrefix = normalizeChapterUrl(seriesPrefix);
+  if (!normPrefix) return 0;
+  const resolved = resolveCacheStore(store);
+  if (typeof resolved.getAll !== 'function') return 0;
+
+  const all = await resolved.getAll();
+  let deleted = 0;
+  for (const rec of all) {
+    if (!rec || !rec.key) continue;
+    const chUrl = String(rec.chapterUrl || '');
+    const recSeries = deriveSeriesPrefix(chUrl) || chUrl;
+    if (
+      recSeries === normPrefix ||
+      chUrl === normPrefix ||
+      chUrl.startsWith(`${normPrefix}/`) ||
+      chUrl.startsWith(`${normPrefix}?`)
+    ) {
+      const ok = await resolved.delete(rec.key);
+      if (ok) deleted += 1;
+    }
+  }
+  return deleted;
 }

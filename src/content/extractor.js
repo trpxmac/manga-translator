@@ -411,6 +411,12 @@ export function extractPanelsFromDocument(
     const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
 
     if (tag === 'IMG') {
+      if (
+        el.classList?.contains('tmt-overlay-img') ||
+        getAttr(el, 'data-tmt-overlay-for') !== ''
+      ) {
+        continue;
+      }
       const bestSrc = pickImgBestSrc(el);
       if (!bestSrc) continue;
 

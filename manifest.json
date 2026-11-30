@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Thai Manga Translator",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Standalone Vision AI manga & manhwa translator to Thai with HTML5 Canvas rendering and Side Panel reader.",
   "permissions": [
     "sidePanel",

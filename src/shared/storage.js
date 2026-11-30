@@ -8,6 +8,7 @@ import {
   FONT_SIZE_PRESETS,
   SETTING_BOUNDS,
   STORAGE_KEYS,
+  THEATER_WIDTH_PRESETS,
   normalizeBaseUrl,
   normalizeJpegQuality,
   normalizeMaxApiWidth,
@@ -183,6 +184,19 @@ function normalizeFontSizing(candidate, base, partial = null) {
   return { fontSize: base.fontSize, fontScale: base.fontScale };
 }
 
+function normalizeClampedInt(value, fallback, min, max) {
+  if (value === undefined || value === null || value === '') return fallback;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return fallback;
+  return Math.round(Math.min(max, Math.max(min, num)));
+}
+
+function normalizeTheaterWidth(value, fallback = DEFAULT_SETTINGS.theaterWidth) {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  return THEATER_WIDTH_PRESETS.includes(trimmed) ? trimmed : fallback;
+}
+
 /**
  * Normalizes and validates a settings object against `base`.
  */
@@ -206,6 +220,25 @@ export function normalizeSettings(candidate = {}, base = DEFAULT_SETTINGS, parti
     input.sliceTallPanels === undefined
       ? fallback.sliceTallPanels
       : Boolean(input.sliceTallPanels);
+  const viewportFirst =
+    input.viewportFirst === undefined ? fallback.viewportFirst : Boolean(input.viewportFirst);
+  const prefetchAhead = normalizeClampedInt(
+    input.prefetchAhead,
+    fallback.prefetchAhead,
+    SETTING_BOUNDS.minPrefetchAhead,
+    SETTING_BOUNDS.maxPrefetchAhead,
+  );
+  const theaterMode =
+    input.theaterMode === undefined ? fallback.theaterMode : Boolean(input.theaterMode);
+  const theaterWidth = normalizeTheaterWidth(input.theaterWidth, fallback.theaterWidth);
+  const smartBatching =
+    input.smartBatching === undefined ? fallback.smartBatching : Boolean(input.smartBatching);
+  const maxCacheMb = normalizeClampedInt(
+    input.maxCacheMb,
+    fallback.maxCacheMb,
+    SETTING_BOUNDS.minMaxCacheMb,
+    SETTING_BOUNDS.maxMaxCacheMb,
+  );
   const { fontSize, fontScale } = normalizeFontSizing(input, fallback, partial);
   const maxApiWidth = normalizeMaxApiWidth(input.maxApiWidth, fallback.maxApiWidth);
   const jpegQuality = normalizeJpegQuality(input.jpegQuality, fallback.jpegQuality);
@@ -219,6 +252,12 @@ export function normalizeSettings(candidate = {}, base = DEFAULT_SETTINGS, parti
     skipSfx,
     overlayInPage,
     sliceTallPanels,
+    viewportFirst,
+    prefetchAhead,
+    theaterMode,
+    theaterWidth,
+    smartBatching,
+    maxCacheMb,
     fontSize,
     fontScale,
     maxApiWidth,

@@ -42,7 +42,7 @@
   </header>
 
   <section id="settings-panel" class="drawer-panel" hidden>
-    <h2 class="drawer-title">ตั้งค่า Vision AI</h2>
+    <h2 class="drawer-title">ตั้งค่า Vision AI & การอ่าน</h2>
     <div class="form-grid">
       <label class="field">
         <span>ผู้ให้บริการ (Provider)</span>
@@ -91,6 +91,45 @@
         <input id="slice-tall-panels-checkbox" name="sliceTallPanels" type="checkbox" />
         <span>หั่นภาพเว็บตูนยาวอัตโนมัติ (เพิ่มความแม่นตำแหน่ง)</span>
       </label>
+
+      <label class="checkbox-field" for="viewport-first-checkbox">
+        <input id="viewport-first-checkbox" name="viewportFirst" type="checkbox" />
+        <span>แปลตามที่เลื่อนจอ (ประหยัดโควต้า &amp; อ่านได้ทันที)</span>
+      </label>
+
+      <label class="checkbox-field" for="smart-batching-checkbox">
+        <input id="smart-batching-checkbox" name="smartBatching" type="checkbox" />
+        <span>รวมรูปสั้น 2–3 รูปยิงพร้อมกัน (Smart Batching)</span>
+      </label>
+
+      <label class="checkbox-field" for="theater-mode-checkbox">
+        <input id="theater-mode-checkbox" name="theaterMode" type="checkbox" />
+        <span>โหมดอ่านสีดำเต็มจอ (Kakao Theater Mode)</span>
+      </label>
+
+      <div class="inline-two-col">
+        <label class="field" for="theater-width-select">
+          <span>ความกว้างคอลัมน์</span>
+          <select id="theater-width-select" name="theaterWidth">
+            <option value="65%">65%</option>
+            <option value="80%" selected>80%</option>
+            <option value="100%">100%</option>
+          </select>
+        </label>
+
+        <label class="field" for="max-cache-mb-input">
+          <span>เพดานแคช (MB)</span>
+          <input id="max-cache-mb-input" name="maxCacheMb" type="number" min="20" max="2048" value="200" />
+        </label>
+      </div>
+    </div>
+
+    <div id="cache-stats-box" class="cache-stats-box">
+      <div class="cache-stats-header">
+        <span id="cache-stats-summary" class="cache-stats-summary">แคชในเครื่อง: กำลังตรวจสอบ...</span>
+        <button id="cache-clear-all-btn" type="button" class="btn btn-secondary btn-compact">ล้างแคชทั้งหมด</button>
+      </div>
+      <ul id="cache-series-list" class="cache-series-list"></ul>
     </div>
 
     <div class="drawer-actions">
@@ -126,7 +165,12 @@
 
     <ul id="glossary-list" class="glossary-list"></ul>
 
-    <div class="drawer-actions">
+    <div class="drawer-actions glossary-drawer-actions">
+      <div class="glossary-io-actions">
+        <button id="glossary-export-btn" type="button" class="btn btn-secondary btn-compact">ส่งออก JSON</button>
+        <button id="glossary-import-btn" type="button" class="btn btn-secondary btn-compact">นำเข้า JSON</button>
+        <input id="glossary-import-input" type="file" accept=".json,application/json" hidden />
+      </div>
       <button id="glossary-save-btn" type="button" class="btn btn-primary">บันทึก</button>
     </div>
   </section>

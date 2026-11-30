@@ -30,6 +30,8 @@ export const FONT_SIZE_PRESETS = Object.freeze({
   large: 1.2,
 });
 
+export const THEATER_WIDTH_PRESETS = Object.freeze(['65%', '80%', '100%']);
+
 export const DEFAULT_SETTINGS = Object.freeze({
   provider: PROVIDERS.GEMINI,
   apiKey: '',
@@ -39,6 +41,12 @@ export const DEFAULT_SETTINGS = Object.freeze({
   skipSfx: true,
   overlayInPage: true,
   sliceTallPanels: false,
+  viewportFirst: false,
+  prefetchAhead: 3,
+  theaterMode: false,
+  theaterWidth: '80%',
+  smartBatching: false,
+  maxCacheMb: 200,
   fontSize: 'medium',
   fontScale: 1.0,
   maxApiWidth: 1000,
@@ -57,6 +65,10 @@ export const SETTING_BOUNDS = Object.freeze({
   maxJpegQuality: 1.0,
   minFontScale: 0.5,
   maxFontScale: 2.5,
+  minPrefetchAhead: 1,
+  maxPrefetchAhead: 8,
+  minMaxCacheMb: 20,
+  maxMaxCacheMb: 2048,
 });
 
 const THAI_STYLE_TO_MODE = Object.freeze({

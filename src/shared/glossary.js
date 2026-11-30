@@ -441,3 +441,103 @@ export async function deleteGlossary(seriesPrefix, storageArea) {
   await writeGlossaryMap(map, storageArea);
   return true;
 }
+
+/**
+ * Exports all (or one series') saved glossaries as formatted JSON.
+ */
+export async function exportGlossariesJson(storageArea, { seriesPrefix = '' } = {}) {
+  const normFilter = normalizeSeriesPrefix(seriesPrefix);
+  let glossaries;
+  if (normFilter) {
+    const single = await getGlossary(normFilter, storageArea);
+    glossaries = single.entries.length > 0 ? [single] : [];
+  } else {
+    glossaries = await listGlossaries(storageArea);
+  }
+
+  return JSON.stringify(
+    {
+      format: 'thai-manga-translator-glossary',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      glossaries: glossaries.map((g) => ({
+        seriesPrefix: g.seriesPrefix,
+        entries: g.entries.map((e) => ({
+          source: e.source,
+          target: e.target,
+          category: e.category || 'term',
+          notes: e.notes || '',
+        })),
+      })),
+    },
+    null,
+    2,
+  );
+}
+
+/**
+ * Imports glossaries from a JSON string or parsed payload into storage.
+ * Supports bundle `{ glossaries: [...] }`, single `{ seriesPrefix, entries }`,
+ * or plain entry array `[...]` (when `fallbackSeriesPrefix` is provided).
+ */
+export async function importGlossariesJson(
+  jsonInput,
+  storageArea,
+  { overwrite = false, fallbackSeriesPrefix = '' } = {},
+) {
+  let parsed = jsonInput;
+  if (typeof jsonInput === 'string') {
+    try {
+      parsed = JSON.parse(jsonInput);
+    } catch {
+      throw new TypeError('ไฟล์คลังคำศัพท์ไม่ใช่รูปแบบ JSON ที่ถูกต้อง');
+    }
+  }
+
+  let itemsToImport = [];
+  if (Array.isArray(parsed)) {
+    const normFallback = normalizeSeriesPrefix(fallbackSeriesPrefix);
+    if (!normFallback) {
+      throw new TypeError('กรุณาระบุ Series URL Prefix ก่อนนำเข้าไฟล์คำศัพท์แบบรายการเดี่ยว');
+    }
+    itemsToImport = [{ seriesPrefix: normFallback, entries: parsed }];
+  } else if (parsed && typeof parsed === 'object') {
+    if (Array.isArray(parsed.glossaries)) {
+      itemsToImport = parsed.glossaries;
+    } else if (Array.isArray(parsed.entries)) {
+      const targetPrefix =
+        normalizeSeriesPrefix(parsed.seriesPrefix || fallbackSeriesPrefix);
+      if (!targetPrefix) {
+        throw new TypeError('ไม่พบ seriesPrefix ในไฟล์คลังคำศัพท์');
+      }
+      itemsToImport = [{ seriesPrefix: targetPrefix, entries: parsed.entries }];
+    } else {
+      throw new TypeError('รูปแบบข้อมูลคลังคำศัพท์ไม่ถูกต้อง');
+    }
+  } else {
+    throw new TypeError('รูปแบบข้อมูลคลังคำศัพท์ไม่ถูกต้อง');
+  }
+
+  let importedSeriesCount = 0;
+  let importedEntryCount = 0;
+  const seriesPrefixes = [];
+
+  for (const item of itemsToImport) {
+    if (!item || typeof item !== 'object') continue;
+    const normPrefix = normalizeSeriesPrefix(item.seriesPrefix || fallbackSeriesPrefix);
+    const rawEntries = Array.isArray(item.entries) ? item.entries : [];
+    const validIncoming = normalizeEntriesList(rawEntries, { generateId: false });
+    if (!normPrefix || validIncoming.length === 0) continue;
+
+    await upsertGlossaryEntries(normPrefix, validIncoming, storageArea, { overwrite });
+    importedSeriesCount += 1;
+    importedEntryCount += validIncoming.length;
+    seriesPrefixes.push(normPrefix);
+  }
+
+  return {
+    importedSeriesCount,
+    importedEntryCount,
+    seriesPrefixes,
+  };
+}

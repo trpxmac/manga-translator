@@ -305,6 +305,11 @@ export async function launchExtensionContext(options = {}) {
     styleMode,
     skipSfx,
     fontSize,
+    viewportFirst,
+    smartBatching,
+    theaterMode,
+    theaterWidth,
+    maxCacheMb,
   } = {}) {
     const sp = await ensureSidePanelPage();
     const providerSel = ['#provider-select', '[name="provider"]'];
@@ -372,6 +377,31 @@ export async function launchExtensionContext(options = {}) {
     if (skipSfx !== undefined) {
       const sfxLoc = await firstExistingLocator(sp, ['#skip-sfx-checkbox', '[name="skipSfx"]']);
       if (sfxLoc) await sfxLoc.setChecked(Boolean(skipSfx));
+    }
+
+    if (viewportFirst !== undefined) {
+      const vpLoc = await firstExistingLocator(sp, ['#viewport-first-checkbox', '[name="viewportFirst"]']);
+      if (vpLoc) await vpLoc.setChecked(Boolean(viewportFirst));
+    }
+
+    if (smartBatching !== undefined) {
+      const sbLoc = await firstExistingLocator(sp, ['#smart-batching-checkbox', '[name="smartBatching"]']);
+      if (sbLoc) await sbLoc.setChecked(Boolean(smartBatching));
+    }
+
+    if (theaterMode !== undefined) {
+      const tmLoc = await firstExistingLocator(sp, ['#theater-mode-checkbox', '[name="theaterMode"]']);
+      if (tmLoc) await tmLoc.setChecked(Boolean(theaterMode));
+    }
+
+    if (theaterWidth !== undefined) {
+      const twLoc = await firstExistingLocator(sp, ['#theater-width-select', '[name="theaterWidth"]']);
+      if (twLoc) await twLoc.selectOption(String(theaterWidth));
+    }
+
+    if (maxCacheMb !== undefined) {
+      const mcLoc = await firstExistingLocator(sp, ['#max-cache-mb-input', '[name="maxCacheMb"]']);
+      if (mcLoc) await mcLoc.fill(String(maxCacheMb));
     }
 
     if (fontSize !== undefined) {

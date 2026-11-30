@@ -5,6 +5,15 @@
  */
 
 import { extractPanelsFromDocument } from '../content/extractor.js';
+import {
+  applyInPageOverlayFrame,
+  applyKakaoTheaterMode,
+  getInPageVisiblePanels,
+  markInPagePanelLoading,
+  startInPageViewportObserver,
+  stopInPageViewportObserver,
+  toggleInPageOverlayState,
+} from '../content/inPageReader.js';
 
 let lastActiveHttpTabId = null;
 
@@ -48,12 +57,30 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (isHttpUrl(candidateUrl) && (tab?.active || tabId === lastActiveHttpTabId)) {
     lastActiveHttpTabId = tabId;
   }
+  if (changeInfo?.url) {
+    chrome.runtime
+      .sendMessage({
+        type: 'CHAPTER_TAB_CHANGED',
+        reason: 'navigated',
+        tabId,
+        url: changeInfo.url,
+      })
+      .catch(() => {});
+  }
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   if (tabId === lastActiveHttpTabId) {
     lastActiveHttpTabId = null;
   }
+  chrome.runtime
+    .sendMessage({
+      type: 'CHAPTER_TAB_CHANGED',
+      reason: 'closed',
+      tabId,
+      url: '',
+    })
+    .catch(() => {});
 });
 
 async function getTabSafe(tabId) {
@@ -670,296 +697,12 @@ async function handleApplyInPageOverlay(msg) {
         Number(msg.completed) || 0,
         Number(msg.total) || 0,
         typeof msg?.panelSrc === 'string' ? msg.panelSrc : '',
+        {
+          ...(typeof msg?.theaterMode === 'boolean' ? { theaterMode: msg.theaterMode } : {}),
+          ...(typeof msg?.theaterWidth === 'string' ? { theaterWidth: msg.theaterWidth } : {}),
+        },
       ],
-      func: (idx, nextDataUrl, wantTranslated, completedCount, totalCount, panelSrc) => {
-        function syncSiblingOverlay(target, showTrans) {
-          const parent = target.parentElement;
-          if (!parent) return;
-          if (getComputedStyle(parent).position === 'static') {
-            parent.style.position = 'relative';
-          }
-
-          let overlay = parent.querySelector(`img.tmt-overlay-img[data-tmt-overlay-for="${idx}"]`);
-          if (!overlay) {
-            overlay = document.createElement('img');
-            overlay.className = 'tmt-overlay-img';
-            overlay.setAttribute('data-tmt-overlay-for', String(idx));
-            overlay.alt = '';
-            overlay.style.cssText = [
-              'position:absolute',
-              'pointer-events:none',
-              'z-index:20',
-              'object-fit:contain',
-              'margin:0',
-              'padding:0',
-              'border:none',
-            ].join(';');
-            parent.appendChild(overlay);
-          }
-
-          const syncGeometry = () => {
-            if (!target.isConnected || !overlay.isConnected) return;
-            overlay.style.top = `${target.offsetTop}px`;
-            overlay.style.left = `${target.offsetLeft}px`;
-            if (target.offsetWidth > 0) {
-              overlay.style.width = `${target.offsetWidth}px`;
-            }
-            if (target.offsetHeight > 0) {
-              overlay.style.height = `${target.offsetHeight}px`;
-            }
-          };
-
-          if (target.dataset.tmtTranslatedUrl) {
-            overlay.src = target.dataset.tmtTranslatedUrl;
-          }
-          syncGeometry();
-          overlay.style.display = showTrans ? 'block' : 'none';
-
-          if (!target.dataset.tmtObserved && typeof ResizeObserver === 'function') {
-            target.dataset.tmtObserved = '1';
-            const ro = new ResizeObserver(() => {
-              syncGeometry();
-            });
-            ro.observe(target);
-          }
-        }
-
-        function applyStateToElement(target, showTrans) {
-          if (!target) return;
-          const tag = target.tagName ? target.tagName.toUpperCase() : '';
-          if (tag === 'IMG') {
-            if (target.dataset.tmtOrigSrc === undefined) {
-              target.dataset.tmtOrigSrc = target.getAttribute('src') || '';
-              target.dataset.tmtOrigSrcset = target.getAttribute('srcset') || '';
-            }
-            const parent = target.parentElement;
-            if (parent && parent.tagName && parent.tagName.toUpperCase() === 'PICTURE') {
-              const sources = parent.querySelectorAll('source');
-              for (let i = 0; i < sources.length; i += 1) {
-                const srcEl = sources[i];
-                if (srcEl.dataset.tmtOrigSrcset === undefined) {
-                  srcEl.dataset.tmtOrigSrcset = srcEl.getAttribute('srcset') || '';
-                }
-                if (showTrans) {
-                  srcEl.removeAttribute('srcset');
-                } else if (srcEl.dataset.tmtOrigSrcset) {
-                  srcEl.setAttribute('srcset', srcEl.dataset.tmtOrigSrcset);
-                }
-              }
-            }
-
-            if (showTrans && target.dataset.tmtTranslatedUrl) {
-              target.removeAttribute('srcset');
-              target.src = target.dataset.tmtTranslatedUrl;
-              target.dataset.tmtShowing = 'translated';
-            } else {
-              if (target.dataset.tmtOrigSrcset) {
-                target.setAttribute('srcset', target.dataset.tmtOrigSrcset);
-              } else {
-                target.removeAttribute('srcset');
-              }
-              if (target.dataset.tmtOrigSrc) {
-                target.src = target.dataset.tmtOrigSrc;
-              }
-              target.dataset.tmtShowing = 'original';
-            }
-
-            syncSiblingOverlay(target, showTrans);
-          } else if (tag === 'CANVAS') {
-            try {
-              if (!target.getAttribute('data-tmt-orig-canvas-url')) {
-                target.setAttribute('data-tmt-orig-canvas-url', target.toDataURL('image/png'));
-              }
-            } catch {
-              // Ignore tainted canvas
-            }
-            const drawUrl = showTrans
-              ? target.dataset.tmtTranslatedUrl
-              : target.getAttribute('data-tmt-orig-canvas-url');
-            if (drawUrl) {
-              const img = new Image();
-              img.onload = () => {
-                const ctx = target.getContext('2d');
-                if (!ctx) return;
-                ctx.clearRect(0, 0, target.width, target.height);
-                ctx.drawImage(img, 0, 0, target.width, target.height);
-              };
-              img.src = drawUrl;
-              target.dataset.tmtShowing = showTrans ? 'translated' : 'original';
-            }
-          }
-        }
-
-        const matchedSet = new Set();
-        const byIdx = document.querySelectorAll(`[data-tmt-panel-idx="${idx}"]`);
-        for (let i = 0; i < byIdx.length; i += 1) {
-          matchedSet.add(byIdx[i]);
-        }
-
-        if (panelSrc) {
-          const allImgs = document.querySelectorAll('img:not(.tmt-overlay-img)');
-          for (let i = 0; i < allImgs.length; i += 1) {
-            const candidate = allImgs[i];
-            if (
-              candidate.src === panelSrc ||
-              candidate.currentSrc === panelSrc ||
-              candidate.getAttribute('data-src') === panelSrc ||
-              candidate.getAttribute('data-tmt-orig-best-src') === panelSrc ||
-              candidate.dataset.tmtOrigSrc === panelSrc
-            ) {
-              matchedSet.add(candidate);
-            }
-          }
-        }
-
-        const matched = Array.from(matchedSet);
-        for (let i = 0; i < matched.length; i += 1) {
-          const el = matched[i];
-          el.dataset.tmtTranslatedUrl = nextDataUrl;
-          applyStateToElement(el, wantTranslated);
-        }
-
-        let bar = document.getElementById('tmt-inpage-bar');
-        if (!bar) {
-          bar = document.createElement('div');
-          bar.id = 'tmt-inpage-bar';
-          bar.style.cssText = [
-            'position:fixed',
-            'bottom:16px',
-            'right:16px',
-            'z-index:2147483647',
-            'display:flex',
-            'align-items:center',
-            'gap:8px',
-            'padding:8px 12px',
-            'border-radius:999px',
-            'background:rgba(19,21,34,0.94)',
-            'color:#f8fafc',
-            'border:1px solid #4f46e5',
-            'box-shadow:0 8px 24px rgba(0,0,0,0.45)',
-            'font-family:system-ui,-apple-system,sans-serif',
-            'font-size:12px',
-          ].join(';');
-
-          const labelEl = document.createElement('span');
-          labelEl.id = 'tmt-inpage-status';
-          labelEl.style.fontWeight = '700';
-
-          const toggleBtn = document.createElement('button');
-          toggleBtn.id = 'tmt-inpage-toggle-btn';
-          toggleBtn.type = 'button';
-          toggleBtn.style.cssText = [
-            'background:#4f46e5',
-            'color:#ffffff',
-            'border:none',
-            'border-radius:999px',
-            'padding:4px 10px',
-            'font-size:12px',
-            'font-weight:700',
-            'cursor:pointer',
-          ].join(';');
-
-          toggleBtn.addEventListener('click', () => {
-            const currentlyOriginal = bar.dataset.tmtMode === 'original';
-            const nextShowTrans = currentlyOriginal;
-            const targets = document.querySelectorAll('[data-tmt-translated-url]');
-            for (let i = 0; i < targets.length; i += 1) {
-              const target = targets[i];
-              const tag = target.tagName ? target.tagName.toUpperCase() : '';
-              if (tag === 'IMG') {
-                const parent = target.parentElement;
-                if (parent && parent.tagName && parent.tagName.toUpperCase() === 'PICTURE') {
-                  const sources = parent.querySelectorAll('source');
-                  for (let j = 0; j < sources.length; j += 1) {
-                    const srcEl = sources[j];
-                    if (nextShowTrans) {
-                      srcEl.removeAttribute('srcset');
-                    } else if (srcEl.dataset.tmtOrigSrcset) {
-                      srcEl.setAttribute('srcset', srcEl.dataset.tmtOrigSrcset);
-                    }
-                  }
-                }
-                if (nextShowTrans && target.dataset.tmtTranslatedUrl) {
-                  target.removeAttribute('srcset');
-                  target.src = target.dataset.tmtTranslatedUrl;
-                  target.dataset.tmtShowing = 'translated';
-                } else {
-                  if (target.dataset.tmtOrigSrcset) {
-                    target.setAttribute('srcset', target.dataset.tmtOrigSrcset);
-                  } else {
-                    target.removeAttribute('srcset');
-                  }
-                  if (target.dataset.tmtOrigSrc) {
-                    target.src = target.dataset.tmtOrigSrc;
-                  }
-                  target.dataset.tmtShowing = 'original';
-                }
-              } else if (tag === 'CANVAS') {
-                const drawUrl = nextShowTrans
-                  ? target.dataset.tmtTranslatedUrl
-                  : target.getAttribute('data-tmt-orig-canvas-url');
-                if (drawUrl) {
-                  const img = new Image();
-                  img.onload = () => {
-                    const ctx = target.getContext('2d');
-                    if (!ctx) return;
-                    ctx.clearRect(0, 0, target.width, target.height);
-                    ctx.drawImage(img, 0, 0, target.width, target.height);
-                  };
-                  img.src = drawUrl;
-                  target.dataset.tmtShowing = nextShowTrans ? 'translated' : 'original';
-                }
-              }
-            }
-            const overlays = document.querySelectorAll('img.tmt-overlay-img');
-            for (let i = 0; i < overlays.length; i += 1) {
-              overlays[i].style.display = nextShowTrans ? 'block' : 'none';
-            }
-            bar.dataset.tmtMode = nextShowTrans ? 'translated' : 'original';
-            toggleBtn.textContent = nextShowTrans ? 'ดูต้นฉบับ' : 'ดูฉบับแปล';
-          });
-
-          const closeBtn = document.createElement('button');
-          closeBtn.id = 'tmt-inpage-close-btn';
-          closeBtn.type = 'button';
-          closeBtn.textContent = '×';
-          closeBtn.setAttribute('aria-label', 'ปิดแถบ');
-          closeBtn.style.cssText = [
-            'background:transparent',
-            'color:#94a3b8',
-            'border:none',
-            'font-size:16px',
-            'line-height:1',
-            'padding:0 4px',
-            'cursor:pointer',
-          ].join(';');
-          closeBtn.addEventListener('click', () => {
-            bar.style.display = 'none';
-          });
-
-          bar.append(labelEl, toggleBtn, closeBtn);
-          document.body.appendChild(bar);
-        }
-
-        bar.style.display = 'flex';
-        bar.dataset.tmtMode = wantTranslated ? 'translated' : 'original';
-        const statusEl = document.getElementById('tmt-inpage-status');
-        if (statusEl) {
-          if (totalCount > 0 && completedCount >= totalCount) {
-            statusEl.textContent = `แปลครบ ${totalCount} รูป`;
-          } else if (totalCount > 0) {
-            statusEl.textContent = `แปลแล้ว ${completedCount} / ${totalCount} รูป`;
-          } else {
-            statusEl.textContent = 'Thai Manga Translator';
-          }
-        }
-        const toggleBtn = document.getElementById('tmt-inpage-toggle-btn');
-        if (toggleBtn) {
-          toggleBtn.textContent = wantTranslated ? 'ดูต้นฉบับ' : 'ดูฉบับแปล';
-        }
-
-        return { ok: matched.length > 0 };
-      },
+      func: applyInPageOverlayFrame,
     });
     return results?.[0]?.result || { ok: true };
   } catch (err) {
@@ -977,77 +720,89 @@ async function handleToggleInPageOverlay(msg) {
     await chrome.scripting.executeScript({
       target: { tabId: targetTab.id },
       args: [Boolean(msg?.showOriginal)],
-      func: (wantOriginal) => {
-        const showTrans = !wantOriginal;
-        const targets = document.querySelectorAll('[data-tmt-translated-url]');
-        for (let i = 0; i < targets.length; i += 1) {
-          const target = targets[i];
-          const tag = target.tagName ? target.tagName.toUpperCase() : '';
-          if (tag === 'IMG') {
-            const parent = target.parentElement;
-            if (parent && parent.tagName && parent.tagName.toUpperCase() === 'PICTURE') {
-              const sources = parent.querySelectorAll('source');
-              for (let j = 0; j < sources.length; j += 1) {
-                const srcEl = sources[j];
-                if (showTrans) {
-                  srcEl.removeAttribute('srcset');
-                } else if (srcEl.dataset.tmtOrigSrcset) {
-                  srcEl.setAttribute('srcset', srcEl.dataset.tmtOrigSrcset);
-                }
-              }
-            }
-
-            if (showTrans && target.dataset.tmtTranslatedUrl) {
-              target.removeAttribute('srcset');
-              target.src = target.dataset.tmtTranslatedUrl;
-              target.dataset.tmtShowing = 'translated';
-            } else {
-              if (target.dataset.tmtOrigSrcset) {
-                target.setAttribute('srcset', target.dataset.tmtOrigSrcset);
-              } else {
-                target.removeAttribute('srcset');
-              }
-              if (target.dataset.tmtOrigSrc) {
-                target.src = target.dataset.tmtOrigSrc;
-              }
-              target.dataset.tmtShowing = 'original';
-            }
-          } else if (tag === 'CANVAS') {
-            const drawUrl = showTrans
-              ? target.dataset.tmtTranslatedUrl
-              : target.getAttribute('data-tmt-orig-canvas-url');
-            if (drawUrl) {
-              const img = new Image();
-              img.onload = () => {
-                const ctx = target.getContext('2d');
-                if (!ctx) return;
-                ctx.clearRect(0, 0, target.width, target.height);
-                ctx.drawImage(img, 0, 0, target.width, target.height);
-              };
-              img.src = drawUrl;
-              target.dataset.tmtShowing = showTrans ? 'translated' : 'original';
-            }
-          }
-        }
-
-        const overlays = document.querySelectorAll('img.tmt-overlay-img');
-        for (let i = 0; i < overlays.length; i += 1) {
-          overlays[i].style.display = showTrans ? 'block' : 'none';
-        }
-
-        const bar = document.getElementById('tmt-inpage-bar');
-        if (bar) {
-          bar.dataset.tmtMode = showTrans ? 'translated' : 'original';
-          const toggleBtn = document.getElementById('tmt-inpage-toggle-btn');
-          if (toggleBtn) {
-            toggleBtn.textContent = showTrans ? 'ดูต้นฉบับ' : 'ดูฉบับแปล';
-          }
-        }
-      },
+      func: toggleInPageOverlayState,
     });
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err?.message || 'Failed to toggle in-page overlay' };
+  }
+}
+
+async function handleMarkPanelLoading(msg) {
+  const targetTab = await resolveTargetTab(msg?.tabId);
+  if (!targetTab) return { ok: false, error: 'Missing target tab' };
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId: targetTab.id },
+      args: [msg.panelIndex, Number(msg.completed) || 0, Number(msg.total) || 0],
+      func: markInPagePanelLoading,
+    });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Failed to mark panel loading' };
+  }
+}
+
+async function handleApplyTheaterMode(msg) {
+  const targetTab = await resolveTargetTab(msg?.tabId);
+  if (!targetTab) return { ok: false, error: 'Missing target tab' };
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId: targetTab.id },
+      args: [Boolean(msg?.enabled), typeof msg?.width === 'string' ? msg.width : '80%'],
+      func: applyKakaoTheaterMode,
+    });
+    return results?.[0]?.result || { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Failed to apply theater mode' };
+  }
+}
+
+async function handleStartViewportObserver(msg) {
+  const targetTab = await resolveTargetTab(msg?.tabId);
+  if (!targetTab) return { ok: false, indices: [] };
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId: targetTab.id },
+      func: startInPageViewportObserver,
+    });
+    return {
+      ok: true,
+      indices: Array.isArray(results?.[0]?.result) ? results[0].result : [],
+    };
+  } catch (err) {
+    return { ok: false, indices: [], error: err?.message || String(err) };
+  }
+}
+
+async function handleGetVisiblePanels(msg) {
+  const targetTab = await resolveTargetTab(msg?.tabId);
+  if (!targetTab) return { ok: false, indices: [] };
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId: targetTab.id },
+      func: getInPageVisiblePanels,
+    });
+    return {
+      ok: true,
+      indices: Array.isArray(results?.[0]?.result) ? results[0].result : [],
+    };
+  } catch (err) {
+    return { ok: false, indices: [], error: err?.message || String(err) };
+  }
+}
+
+async function handleStopViewportObserver(msg) {
+  const targetTab = await resolveTargetTab(msg?.tabId);
+  if (!targetTab) return { ok: false };
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId: targetTab.id },
+      func: stopInPageViewportObserver,
+    });
+    return { ok: true };
+  } catch {
+    return { ok: false };
   }
 }
 
@@ -1085,6 +840,41 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     handleToggleInPageOverlay(msg)
       .then(sendResponse)
       .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+
+  if (type === 'MARK_PANEL_LOADING') {
+    handleMarkPanelLoading(msg)
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+
+  if (type === 'APPLY_THEATER_MODE') {
+    handleApplyTheaterMode(msg)
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+
+  if (type === 'START_VIEWPORT_OBSERVER') {
+    handleStartViewportObserver(msg)
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, indices: [], error: err?.message || String(err) }));
+    return true;
+  }
+
+  if (type === 'GET_VISIBLE_PANELS') {
+    handleGetVisiblePanels(msg)
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, indices: [], error: err?.message || String(err) }));
+    return true;
+  }
+
+  if (type === 'STOP_VIEWPORT_OBSERVER') {
+    handleStopViewportObserver(msg)
+      .then(sendResponse)
+      .catch(() => sendResponse({ ok: false }));
     return true;
   }
 

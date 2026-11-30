@@ -395,6 +395,7 @@ export async function startMockServer({ port = 0, host = '127.0.0.1' } = {}) {
   };
 
   let fixtures = null;
+  const customPages = new Map();
 
   function waitWithAbortCleanup(res, delayMs) {
     if (!delayMs || delayMs <= 0) return Promise.resolve(true);
@@ -447,8 +448,10 @@ export async function startMockServer({ port = 0, host = '127.0.0.1' } = {}) {
       }
 
       // 1. HTML chapter routes
-      if (req.method === 'GET' && fixtures.pages.has(pathname)) {
-        const page = fixtures.pages.get(pathname);
+      if (req.method === 'GET' && (customPages.has(pathname) || fixtures.pages.has(pathname))) {
+        const pageHtml = customPages.has(pathname)
+          ? customPages.get(pathname)
+          : fixtures.pages.get(pathname).html;
         telemetry.pageRequests.push({
           path: pathname,
           url: pathname + reqUrl.search,
@@ -456,7 +459,7 @@ export async function startMockServer({ port = 0, host = '127.0.0.1' } = {}) {
           timestamp: new Date().toISOString(),
         });
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(page.html);
+        res.end(pageHtml);
         return;
       }
 
@@ -691,6 +694,9 @@ export async function startMockServer({ port = 0, host = '127.0.0.1' } = {}) {
           queuedResponses.push(item);
         }
       }
+    },
+    setCustomPage(pathname, html) {
+      customPages.set(String(pathname), String(html));
     },
     setImageBehavior(opts = {}) {
       if (!opts || typeof opts !== 'object') {
