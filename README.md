@@ -1,4 +1,6 @@
-# Thai Manga Translator (Chrome Extension MV3)
+# Thai Manga Translator v1.0.0 (Chrome Extension MV3)
+
+**Version:** `v1.0.0` | **[ดาวน์โหลดไฟล์ติดตั้ง (.zip)](https://github.com/trpxmac/manga-translator/releases/latest)**
 
 A standalone Manifest V3 Chrome Extension (zero Python, zero local backend server, zero build step) for translating foreign-language manga and manhwa web pages into Thai using Vision AI and HTML5 Canvas text replacement, with a continuous-scroll Side Panel reader.
 
@@ -7,7 +9,7 @@ A standalone Manifest V3 Chrome Extension (zero Python, zero local backend serve
 รองรับทั้ง **Google Chrome**, **Microsoft Edge** และ **Brave**
 
 1. **ดาวน์โหลดไฟล์ส่วนขยาย**
-   - กดปุ่ม **Code → Download ZIP** (หรือดาวน์โหลดไฟล์ `.zip` จากหน้า Releases)
+   - ดาวน์โหลดไฟล์ `thai-manga-translator-v1.0.0.zip` จากหน้า **[Releases (v1.0.0)](https://github.com/trpxmac/manga-translator/releases/latest)** (หรือกดปุ่ม **Code → Download ZIP**)
    - แตกไฟล์ `.zip` เก็บไว้ในโฟลเดอร์ถาวร (เช่น `C:\thai-manga-translator`) — **ห้ามลบหรือย้ายโฟลเดอร์นี้หลังติดตั้ง**
 2. **ติดตั้งลงเบราว์เซอร์**
    - เปิดหน้า `chrome://extensions/` (สำหรับ Edge เข้า `edge://extensions/`)
