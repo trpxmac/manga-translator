@@ -1,6 +1,6 @@
 {
   "name": "thai-manga-translator-extension",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "type": "module",
   "description": "Standalone Chrome Extension (MV3) for translating manga and manhwa web pages into Thai using Vision AI and HTML5 Canvas.",

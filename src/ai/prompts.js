@@ -270,6 +270,7 @@ export function buildUserPrompt({
   styleMode,
   skipSfx = true,
   detectedBubbles = [],
+  customInstruction = '',
 } = {}) {
   const mode = resolveStyleMode(styleMode);
   const label = STYLE_LABELS[mode] || STYLE_LABELS[STYLE_MODES.GENERAL];
@@ -313,6 +314,14 @@ export function buildUserPrompt({
         'For any comic text inside a numbered red box, include "bubbleId": <number> and use that exact bubble box (omit "bubbleId" for floating text outside red boxes).',
       );
     }
+  }
+
+  if (typeof customInstruction === 'string' && customInstruction.trim()) {
+    parts.push(
+      '',
+      'Targeted Re-translate Instruction (HIGH PRIORITY for this panel):',
+      customInstruction.trim(),
+    );
   }
 
   parts.push(

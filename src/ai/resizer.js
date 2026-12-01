@@ -10,6 +10,8 @@
 
 import { DEFAULT_SETTINGS, SETTING_BOUNDS } from '../shared/constants.js';
 import { annotateBubblesOnCanvas, detectSpeechBubbles } from '../render/bubbleDetector.js';
+import { detectTextRegionsAdvanced } from '../render/localTextDetector.js';
+import { enhanceCanvasForOcr } from './imageEnhancer.js';
 
 /**
  * Computes proportional target dimensions bounded by `maxWidth`.
@@ -240,6 +242,8 @@ export async function resizeImageSlicesForApi(
     quality = DEFAULT_SETTINGS.jpegQuality,
     canvasFactory,
     detectBubbles = false,
+    enhanceForOcr = false,
+    advancedLocalDetector = false,
   } = {},
 ) {
   if (!inputImage) {
@@ -293,11 +297,17 @@ export async function resizeImageSlicesForApi(
         dstSliceH,
       );
 
+      if (enhanceForOcr) {
+        enhanceCanvasForOcr(canvas);
+      }
+
       let detectedBubbles = [];
-      if (detectBubbles && typeof ctx.getImageData === 'function') {
+      if ((detectBubbles || advancedLocalDetector) && typeof ctx.getImageData === 'function') {
         try {
           const imgData = ctx.getImageData(0, 0, target.width, dstSliceH);
-          detectedBubbles = detectSpeechBubbles(imgData.data, target.width, dstSliceH);
+          detectedBubbles = advancedLocalDetector
+            ? detectTextRegionsAdvanced(imgData.data, target.width, dstSliceH)
+            : detectSpeechBubbles(imgData.data, target.width, dstSliceH);
           if (detectedBubbles.length > 0) {
             annotateBubblesOnCanvas(canvas, detectedBubbles);
           }
@@ -341,6 +351,7 @@ export async function resizeImageForApi(
     quality = DEFAULT_SETTINGS.jpegQuality,
     encoder,
     canvasFactory,
+    enhanceForOcr = false,
   } = {},
 ) {
   if (!inputImage) {
@@ -433,6 +444,10 @@ export async function resizeImageForApi(
       ctx.imageSmoothingQuality = 'high';
     }
     ctx.drawImage(drawable, 0, 0, width, height);
+
+    if (enhanceForOcr) {
+      enhanceCanvasForOcr(canvas);
+    }
 
     const base64 = await encodeCanvasToJpegBase64(canvas, effectiveQuality);
 

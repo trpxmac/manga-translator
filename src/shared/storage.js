@@ -287,6 +287,28 @@ export function normalizeSettings(candidate = {}, base = DEFAULT_SETTINGS, parti
     input.warmPaper === undefined ? Boolean(fallback.warmPaper) : Boolean(input.warmPaper);
   const hideClutter =
     input.hideClutter === undefined ? Boolean(fallback.hideClutter) : Boolean(input.hideClutter);
+  const preApiFilter =
+    input.preApiFilter === undefined ? Boolean(fallback.preApiFilter) : Boolean(input.preApiFilter);
+  const enhanceApiImage =
+    input.enhanceApiImage === undefined
+      ? Boolean(fallback.enhanceApiImage)
+      : Boolean(input.enhanceApiImage);
+  const dailyQuotaLimit = normalizeClampedInt(
+    input.dailyQuotaLimit,
+    fallback.dailyQuotaLimit,
+    SETTING_BOUNDS.minDailyQuotaLimit,
+    SETTING_BOUNDS.maxDailyQuotaLimit,
+  );
+  const advancedLocalDetector =
+    input.advancedLocalDetector === undefined
+      ? Boolean(fallback.advancedLocalDetector)
+      : Boolean(input.advancedLocalDetector);
+  const fallbackModel =
+    typeof input.fallbackModel === 'string'
+      ? input.fallbackModel.trim()
+      : String(fallback.fallbackModel ?? '').trim();
+  const dhashCache =
+    input.dhashCache === undefined ? Boolean(fallback.dhashCache) : Boolean(input.dhashCache);
   const { fontSize, fontScale } = normalizeFontSizing(input, fallback, partial);
   const maxApiWidth = normalizeMaxApiWidth(input.maxApiWidth, fallback.maxApiWidth);
   const jpegQuality = normalizeJpegQuality(input.jpegQuality, fallback.jpegQuality);
@@ -311,6 +333,12 @@ export function normalizeSettings(candidate = {}, base = DEFAULT_SETTINGS, parti
     nightDimmer,
     warmPaper,
     hideClutter,
+    preApiFilter,
+    enhanceApiImage,
+    dailyQuotaLimit,
+    advancedLocalDetector,
+    fallbackModel,
+    dhashCache,
     fontSize,
     fontScale,
     maxApiWidth,

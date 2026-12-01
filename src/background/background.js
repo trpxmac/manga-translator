@@ -20,6 +20,12 @@ import {
 
 let lastActiveHttpTabId = null;
 const CONTEXT_MENU_RETRANSLATE_ID = 'tmt-retranslate-image';
+const CONTEXT_MENU_PRESETS = Object.freeze({
+  'tmt-retranslate-fallback': 'fallback_model',
+  'tmt-retranslate-natural': 'natural_thai',
+  'tmt-retranslate-terms': 'keep_english_terms',
+  'tmt-retranslate-boxes': 'accurate_boxes',
+});
 
 function isHttpUrl(url) {
   return typeof url === 'string' && /^https?:\/\//i.test(url);
@@ -39,6 +45,9 @@ function ensureContextMenus() {
   try {
     if (!chrome.contextMenus?.create) return;
     chrome.contextMenus.removeAll(() => {
+      const ignoreLastErr = () => {
+        void chrome.runtime?.lastError;
+      };
       try {
         chrome.contextMenus.create(
           {
@@ -47,10 +56,35 @@ function ensureContextMenus() {
             contexts: ['image'],
             documentUrlPatterns: ['http://*/*', 'https://*/*'],
           },
-          () => {
-            void chrome.runtime?.lastError;
-          },
+          ignoreLastErr,
         );
+        chrome.contextMenus.create(
+          {
+            id: 'tmt-retranslate-quick-parent',
+            title: 'แปลรูปนี้ใหม่แบบคำสั่งด่วน',
+            contexts: ['image'],
+            documentUrlPatterns: ['http://*/*', 'https://*/*'],
+          },
+          ignoreLastErr,
+        );
+        const childItems = [
+          ['tmt-retranslate-fallback', 'ลองโมเดลสำรอง'],
+          ['tmt-retranslate-natural', 'ปรับสำนวนธรรมชาติขึ้น'],
+          ['tmt-retranslate-terms', 'คงทับศัพท์อังกฤษ/ชื่อเฉพาะ'],
+          ['tmt-retranslate-boxes', 'เน้นจับกรอบข้อความละเอียด'],
+        ];
+        for (const [id, title] of childItems) {
+          chrome.contextMenus.create(
+            {
+              id,
+              parentId: 'tmt-retranslate-quick-parent',
+              title,
+              contexts: ['image'],
+              documentUrlPatterns: ['http://*/*', 'https://*/*'],
+            },
+            ignoreLastErr,
+          );
+        }
       } catch {
         // Ignore duplicate or unsupported context menu creation
       }
@@ -73,7 +107,12 @@ chrome.runtime.onStartup.addListener(() => {
   ensureContextMenus();
 });
 
-async function dispatchContextRetranslate(tabId, srcUrl = '', explicitPanelIndex = null) {
+async function dispatchContextRetranslate(
+  tabId,
+  srcUrl = '',
+  explicitPanelIndex = null,
+  preset = '',
+) {
   let panelIndex = Number.isInteger(explicitPanelIndex) ? explicitPanelIndex : null;
   if (panelIndex === null && Number.isInteger(tabId) && srcUrl) {
     try {
@@ -96,15 +135,23 @@ async function dispatchContextRetranslate(tabId, srcUrl = '', explicitPanelIndex
       tabId,
       panelIndex,
       srcUrl,
+      preset: typeof preset === 'string' ? preset : '',
     })
     .catch(() => {});
-  return { ok: true, tabId, panelIndex, srcUrl };
+  return { ok: true, tabId, panelIndex, srcUrl, preset: typeof preset === 'string' ? preset : '' };
 }
 
 if (chrome.contextMenus?.onClicked) {
   chrome.contextMenus.onClicked.addListener((info, tab) => {
-    if (info?.menuItemId !== CONTEXT_MENU_RETRANSLATE_ID || !tab?.id) return;
-    dispatchContextRetranslate(tab.id, info.srcUrl || '').catch(() => {});
+    if (!tab?.id) return;
+    if (info?.menuItemId === CONTEXT_MENU_RETRANSLATE_ID) {
+      dispatchContextRetranslate(tab.id, info.srcUrl || '', null, '').catch(() => {});
+      return;
+    }
+    const preset = CONTEXT_MENU_PRESETS[info?.menuItemId];
+    if (preset) {
+      dispatchContextRetranslate(tab.id, info.srcUrl || '', null, preset).catch(() => {});
+    }
   });
 }
 
@@ -1011,7 +1058,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     resolveTargetTab(msg?.tabId)
       .then((tab) =>
         tab
-          ? dispatchContextRetranslate(tab.id, msg?.srcUrl || '', msg?.panelIndex ?? null)
+          ? dispatchContextRetranslate(
+              tab.id,
+              msg?.srcUrl || '',
+              msg?.panelIndex ?? null,
+              msg?.preset || '',
+            )
           : { ok: false, error: 'Missing target tab' },
       )
       .then(sendResponse)

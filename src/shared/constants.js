@@ -52,6 +52,12 @@ export const DEFAULT_SETTINGS = Object.freeze({
   nightDimmer: 100,
   warmPaper: false,
   hideClutter: true,
+  preApiFilter: false,
+  enhanceApiImage: false,
+  dailyQuotaLimit: 250,
+  advancedLocalDetector: false,
+  fallbackModel: '',
+  dhashCache: false,
   fontSize: 'medium',
   fontScale: 1.0,
   maxApiWidth: 1000,
@@ -61,6 +67,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
 export const STORAGE_KEYS = Object.freeze({
   SETTINGS: 'manga_translator_settings',
   GLOSSARY_MAP: 'manga_translator_glossaries',
+  QUOTA_STATS: 'manga_translator_quota_stats',
+  LOCAL_DETECTOR_META: 'manga_translator_local_detector',
 });
 
 export const SETTING_BOUNDS = Object.freeze({
@@ -78,6 +86,8 @@ export const SETTING_BOUNDS = Object.freeze({
   maxAutoScrollSpeed: 300,
   minNightDimmer: 70,
   maxNightDimmer: 100,
+  minDailyQuotaLimit: 10,
+  maxDailyQuotaLimit: 10000,
 });
 
 const THAI_STYLE_TO_MODE = Object.freeze({

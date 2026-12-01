@@ -14,6 +14,7 @@ import { normalizeSettings } from '../shared/storage.js';
 import {
   buildPanelCacheKey,
   deleteCachedPanel,
+  findCachedPanelByDHash,
   getCachedPanel,
   normalizeChapterUrl,
   setCachedPanel,
@@ -26,6 +27,8 @@ import {
 } from '../shared/glossary.js';
 import { buildSystemPrompt, buildUserPrompt } from './prompts.js';
 import { filterRegions, normalizeGlossaryUpdates } from './filters.js';
+import { evaluatePreApiFilter } from './preFilter.js';
+import { resolveRetranslatePreset } from './retranslatePresets.js';
 import { resizeImageForApi, resizeImageSlicesForApi } from './resizer.js';
 import { splitBatchRegionsToPanels, stitchPanelsForBatch } from './batcher.js';
 import { snapRegionsToDetectedBubbles } from '../render/bubbleDetector.js';
@@ -193,6 +196,7 @@ export async function translatePanel({
   chapterUrl = '',
   panelKey = '',
   panelIndex,
+  panelSrc = '',
   imageInput,
   panelBlobOrBuffer,
   settings = {},
@@ -205,6 +209,11 @@ export async function translatePanel({
   seriesPrefix,
   resizeFn,
   bypassCache = false,
+  retranslatePreset = '',
+  customInstruction = '',
+  dhash = '',
+  dhashMaxDistance,
+  skipPreFilter = false,
 } = {}) {
   if (signal?.aborted) {
     throw createAbortError();
@@ -259,6 +268,8 @@ export async function translatePanel({
         })
       : '';
 
+  const normDHash = typeof dhash === 'string' ? dhash.trim().toLowerCase() : '';
+
   if (cacheKey) {
     if (bypassCache) {
       await deleteCachedPanel(cacheKey, cacheStore);
@@ -271,13 +282,83 @@ export async function translatePanel({
             ? cached.glossaryUpdates
             : [],
           fromCache: true,
+          cacheHitType: 'url',
           apiImageMeta: cached.apiImageMeta ?? null,
           originalWidth: Number.isFinite(cached.originalWidth) ? cached.originalWidth : 0,
           originalHeight: Number.isFinite(cached.originalHeight) ? cached.originalHeight : 0,
           cacheKey,
           settingsHash,
+          apiCallCount: 0,
+          durationMs: 0,
+          dhash: cached.dhash || normDHash,
         };
       }
+    }
+  }
+
+  if (!bypassCache && effectiveSettings.dhashCache && normDHash) {
+    const dhashMatch = await findCachedPanelByDHash(
+      { dhash: normDHash, settingsHash, maxDistance: dhashMaxDistance },
+      cacheStore,
+    );
+    if (dhashMatch?.record) {
+      const matched = dhashMatch.record;
+      const hitRegions = Array.isArray(matched.regions) ? matched.regions : [];
+      const hitGlossary = Array.isArray(matched.glossaryUpdates) ? matched.glossaryUpdates : [];
+      if (cacheKey) {
+        await setCachedPanel(
+          {
+            key: cacheKey,
+            chapterUrl: normChapterUrl,
+            panelKey: normPanelKey,
+            ...(Number.isFinite(panelIndex) ? { panelIndex } : {}),
+            settingsHash,
+            dhash: normDHash,
+            regions: hitRegions,
+            glossaryUpdates: hitGlossary,
+            apiImageMeta: matched.apiImageMeta ?? null,
+            originalWidth: Number.isFinite(matched.originalWidth) ? matched.originalWidth : 0,
+            originalHeight: Number.isFinite(matched.originalHeight) ? matched.originalHeight : 0,
+          },
+          cacheStore,
+        );
+      }
+      return {
+        regions: hitRegions,
+        glossaryUpdates: hitGlossary,
+        fromCache: true,
+        cacheHitType: 'dhash',
+        dhashDistance: dhashMatch.distance,
+        apiImageMeta: matched.apiImageMeta ?? null,
+        originalWidth: Number.isFinite(matched.originalWidth) ? matched.originalWidth : 0,
+        originalHeight: Number.isFinite(matched.originalHeight) ? matched.originalHeight : 0,
+        cacheKey,
+        settingsHash,
+        apiCallCount: 0,
+        durationMs: 0,
+        dhash: normDHash,
+      };
+    }
+  }
+
+  if (!bypassCache && !skipPreFilter && effectiveSettings.preApiFilter && panelSrc) {
+    const preCheck = evaluatePreApiFilter({ src: panelSrc });
+    if (preCheck.skip) {
+      return {
+        regions: [],
+        glossaryUpdates: [],
+        fromCache: false,
+        skippedByPreFilter: true,
+        skippedReason: preCheck.reason,
+        apiImageMeta: null,
+        originalWidth: 0,
+        originalHeight: 0,
+        cacheKey,
+        settingsHash,
+        apiCallCount: 0,
+        durationMs: 0,
+        dhash: normDHash,
+      };
     }
   }
 
@@ -285,27 +366,54 @@ export async function translatePanel({
     throw createAbortError();
   }
 
-  // 4. Dual-resolution resize (keep full-res original untouched)
+  // 4. Resolve targeted re-translate preset overrides (without invalidating canonical settingsHash)
+  const preset = resolveRetranslatePreset(retranslatePreset, effectiveSettings);
+  const callSettings = {
+    ...effectiveSettings,
+    ...(preset.modelOverride ? { model: preset.modelOverride } : {}),
+    ...(preset.skipSfxOverride !== null ? { skipSfx: preset.skipSfxOverride } : {}),
+    ...(preset.enhanceApiImageOverride !== null
+      ? { enhanceApiImage: preset.enhanceApiImageOverride }
+      : {}),
+    ...(preset.advancedLocalDetectorOverride !== null
+      ? { advancedLocalDetector: preset.advancedLocalDetectorOverride }
+      : {}),
+    ...(preset.sliceTallPanelsOverride !== null
+      ? { sliceTallPanels: preset.sliceTallPanelsOverride }
+      : {}),
+  };
+  const effectiveCustomInstruction = [
+    preset.instruction,
+    typeof customInstruction === 'string' ? customInstruction.trim() : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  // 5. Dual-resolution resize (keep full-res original untouched)
   const rawImage = imageInput ?? panelBlobOrBuffer;
   if (!rawImage) {
     throw new TypeError('translatePanel requires imageInput or panelBlobOrBuffer');
   }
 
   const systemPrompt = buildSystemPrompt({
-    styleMode: effectiveSettings.styleMode,
-    skipSfx: effectiveSettings.skipSfx,
+    styleMode: callSettings.styleMode,
+    skipSfx: callSettings.skipSfx,
     glossaryEntries: activeGlossary,
   });
   const userPrompt = buildUserPrompt({
     glossaryEntries: activeGlossary,
     previousContext,
-    styleMode: effectiveSettings.styleMode,
-    skipSfx: effectiveSettings.skipSfx,
+    styleMode: callSettings.styleMode,
+    skipSfx: callSettings.skipSfx,
+    customInstruction: effectiveCustomInstruction,
   });
 
-  const useBubbleSoM = /lite/i.test(String(effectiveSettings.model || ''));
-  const shouldSliceTall =
-    Boolean(effectiveSettings.sliceTallPanels) || useBubbleSoM;
+  const useAdvancedDetector = Boolean(callSettings.advancedLocalDetector);
+  const useBubbleSoM =
+    useAdvancedDetector || /lite/i.test(String(callSettings.model || ''));
+  const shouldSliceTall = Boolean(callSettings.sliceTallPanels) || useBubbleSoM;
+  const startTime = Date.now();
+  let apiCallCount = 0;
 
   let apiImageMeta;
   let origWidth;
@@ -315,9 +423,11 @@ export async function translatePanel({
 
   if (shouldSliceTall && !resizeFn) {
     const sliced = await resizeImageSlicesForApi(rawImage, {
-      maxWidth: effectiveSettings.maxApiWidth,
-      quality: effectiveSettings.jpegQuality,
+      maxWidth: callSettings.maxApiWidth,
+      quality: callSettings.jpegQuality,
       detectBubbles: useBubbleSoM,
+      enhanceForOcr: Boolean(callSettings.enhanceApiImage),
+      advancedLocalDetector: useAdvancedDetector,
     });
     origWidth = sliced.origWidth;
     origHeight = sliced.origHeight;
@@ -339,14 +449,16 @@ export async function translatePanel({
           ? buildUserPrompt({
               glossaryEntries: activeGlossary,
               previousContext,
-              styleMode: effectiveSettings.styleMode,
-              skipSfx: effectiveSettings.skipSfx,
+              styleMode: callSettings.styleMode,
+              skipSfx: callSettings.skipSfx,
               detectedBubbles: onlySlice.detectedBubbles,
+              customInstruction: effectiveCustomInstruction,
             })
           : userPrompt;
+      apiCallCount += 1;
       const providerResult = await callVisionProvider({
-        provider: effectiveSettings.provider,
-        settings: effectiveSettings,
+        provider: callSettings.provider,
+        settings: callSettings,
         base64Jpeg: onlySlice.base64,
         mimeType: apiImageMeta.mimeType,
         systemPrompt,
@@ -379,15 +491,17 @@ export async function translatePanel({
             ? buildUserPrompt({
                 glossaryEntries: activeGlossary,
                 previousContext,
-                styleMode: effectiveSettings.styleMode,
-                skipSfx: effectiveSettings.skipSfx,
+                styleMode: callSettings.styleMode,
+                skipSfx: callSettings.skipSfx,
                 detectedBubbles: slice.detectedBubbles,
+                customInstruction: effectiveCustomInstruction,
               })
             : userPrompt;
 
+        apiCallCount += 1;
         const sliceRes = await callVisionProvider({
-          provider: effectiveSettings.provider,
-          settings: effectiveSettings,
+          provider: callSettings.provider,
+          settings: callSettings,
           base64Jpeg: slice.base64,
           mimeType: slice.mimeType || 'image/jpeg',
           systemPrompt,
@@ -451,8 +565,9 @@ export async function translatePanel({
   } else {
     const doResize = resizeFn ?? resizeImageForApi;
     const resized = await doResize(rawImage, {
-      maxWidth: effectiveSettings.maxApiWidth,
-      quality: effectiveSettings.jpegQuality,
+      maxWidth: callSettings.maxApiWidth,
+      quality: callSettings.jpegQuality,
+      enhanceForOcr: Boolean(callSettings.enhanceApiImage),
     });
     origWidth = resized.origWidth;
     origHeight = resized.origHeight;
@@ -467,9 +582,10 @@ export async function translatePanel({
       throw createAbortError();
     }
 
+    apiCallCount += 1;
     const providerResult = await callVisionProvider({
-      provider: effectiveSettings.provider,
-      settings: effectiveSettings,
+      provider: callSettings.provider,
+      settings: callSettings,
       base64Jpeg: resized.base64,
       mimeType: apiImageMeta.mimeType,
       systemPrompt,
@@ -483,10 +599,11 @@ export async function translatePanel({
 
   // 6. Post-filtering & Wuxia register enforcement
   const regions = filterRegions(rawRegions, {
-    skipSfx: effectiveSettings.skipSfx,
-    styleMode: effectiveSettings.styleMode,
+    skipSfx: callSettings.skipSfx,
+    styleMode: callSettings.styleMode,
   });
   const glossaryUpdates = normalizeGlossaryUpdates(rawGlossaryUpdates);
+  const durationMs = Math.max(1, Date.now() - startTime);
 
   if (signal?.aborted) {
     throw createAbortError();
@@ -511,6 +628,7 @@ export async function translatePanel({
         panelKey: normPanelKey,
         ...(Number.isFinite(panelIndex) ? { panelIndex } : {}),
         settingsHash,
+        dhash: normDHash,
         regions,
         glossaryUpdates,
         apiImageMeta,
@@ -530,6 +648,11 @@ export async function translatePanel({
     originalHeight: origHeight,
     cacheKey,
     settingsHash,
+    apiCallCount,
+    durationMs,
+    dhash: normDHash,
+    usedModel: callSettings.model,
+    appliedPreset: preset.id,
   };
 }
 
@@ -673,16 +796,21 @@ export async function translatePanelBatch({
   }
 
   const doStitch = stitchFn ?? stitchPanelsForBatch;
-  const useBubbleSoM = /lite/i.test(String(effectiveSettings.model || ''));
+  const useAdvancedDetector = Boolean(effectiveSettings.advancedLocalDetector);
+  const useBubbleSoM =
+    useAdvancedDetector || /lite/i.test(String(effectiveSettings.model || ''));
   const stitchInputs = uncachedPositions.map(({ pos, item }) => ({
     panelIndex: Number.isInteger(item.panelIndex) ? item.panelIndex : pos,
     imageInput: item.imageInput ?? item.panelBlobOrBuffer,
   }));
 
+  const batchStartTime = Date.now();
   const stitched = await doStitch(stitchInputs, {
     maxWidth: effectiveSettings.maxApiWidth,
     quality: effectiveSettings.jpegQuality,
     detectBubbles: useBubbleSoM,
+    enhanceForOcr: Boolean(effectiveSettings.enhanceApiImage),
+    advancedLocalDetector: useAdvancedDetector,
     ...batchOptions,
   });
 
@@ -748,6 +876,8 @@ export async function translatePanelBatch({
     (stitched.segments || []).map((seg) => [seg.panelIndex, seg]),
   );
 
+  const batchDurationMs = Math.max(1, Date.now() - batchStartTime);
+
   for (const entry of uncachedPositions) {
     const idxKey = Number.isInteger(entry.item.panelIndex) ? entry.item.panelIndex : entry.pos;
     const rawPanelRegions = perPanelRegionsMap.get(idxKey) || [];
@@ -758,6 +888,7 @@ export async function translatePanelBatch({
     const seg = segmentByIndex.get(idxKey);
     const origWidth = Number(seg?.origWidth || 0);
     const origHeight = Number(seg?.origHeight || 0);
+    const itemDHash = typeof entry.item.dhash === 'string' ? entry.item.dhash.trim().toLowerCase() : '';
 
     if (entry.cacheKey) {
       await setCachedPanel(
@@ -767,6 +898,7 @@ export async function translatePanelBatch({
           panelKey: entry.normPanelKey,
           ...(Number.isFinite(entry.item.panelIndex) ? { panelIndex: entry.item.panelIndex } : {}),
           settingsHash,
+          dhash: itemDHash,
           regions,
           glossaryUpdates,
           apiImageMeta,
@@ -789,6 +921,9 @@ export async function translatePanelBatch({
       originalHeight: origHeight,
       cacheKey: entry.cacheKey,
       settingsHash,
+      apiCallCount: 1,
+      durationMs: batchDurationMs,
+      dhash: itemDHash,
     };
   }
 

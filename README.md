@@ -1,6 +1,6 @@
-# Thai Manga Translator v1.2.0 (Chrome Extension MV3)
+# Thai Manga Translator v1.3.0 (Chrome Extension MV3)
 
-**Version:** `v1.2.0` | **[ดาวน์โหลดไฟล์ติดตั้ง (.zip)](https://github.com/trpxmac/manga-translator/releases/latest)**
+**Version:** `v1.3.0` | **[ดาวน์โหลดไฟล์ติดตั้ง (.zip)](https://github.com/trpxmac/manga-translator/releases/latest)**
 
 A standalone Manifest V3 Chrome Extension (zero Python, zero local backend server, zero build step) for translating foreign-language manga and manhwa web pages into Thai using Vision AI and HTML5 Canvas text replacement, with a continuous-scroll Side Panel reader.
 
@@ -9,7 +9,7 @@ A standalone Manifest V3 Chrome Extension (zero Python, zero local backend serve
 รองรับทั้ง **Google Chrome**, **Microsoft Edge** และ **Brave**
 
 1. **ดาวน์โหลดไฟล์ส่วนขยาย**
-   - ดาวน์โหลดไฟล์ `thai-manga-translator-v1.2.0.zip` จากหน้า **[Releases (v1.2.0)](https://github.com/trpxmac/manga-translator/releases/latest)** (หรือกดปุ่ม **Code → Download ZIP**)
+   - ดาวน์โหลดไฟล์ `thai-manga-translator-v1.3.0.zip` จากหน้า **[Releases (v1.3.0)](https://github.com/trpxmac/manga-translator/releases/latest)** (หรือกดปุ่ม **Code → Download ZIP**)
    - แตกไฟล์ `.zip` เก็บไว้ในโฟลเดอร์ถาวร (เช่น `C:\thai-manga-translator`) — **ห้ามลบหรือย้ายโฟลเดอร์นี้หลังติดตั้ง**
 2. **ติดตั้งลงเบราว์เซอร์**
    - เปิดหน้า `chrome://extensions/` (สำหรับ Edge เข้า `edge://extensions/`)
@@ -45,6 +45,13 @@ A standalone Manifest V3 Chrome Extension (zero Python, zero local backend serve
   - **Auto-Scroll Reader Mode (`P14`)**: Smooth adjustable Auto-Scroll (`15–300 px/s`) controlled from the floating HUD or Side Panel (`A` toggles start/stop, `Space` pauses/resumes while active).
   - **Night Dimmer & Warm Paper (`P21`)**: Live brightness dimmer (`70–100%`) and optional warm sepia filter (`Warm Paper`) applied across both in-page overlays and the Side Panel reader.
   - **Distraction-Free Clutter Hider (`P29`)**: Toggleable setting (enabled by default) that automatically hides floating/fixed/sticky banners, ads, share bars, and comment widgets while Theater Mode is active.
+- **Quota & AI Accuracy Pack (`v1.3.0`)**:
+  - **Pre-API Credit & Blank Filtering (`P5`)**: Optional filter skipping scanlation credit/recruitment banners (by URL pattern) and blank/textless frames before calling Vision AI.
+  - **OCR Pre-Sharpen & Contrast (`P16`)**: Optional contrast stretch + 3×3 sharpen pass applied strictly to temporary API-bound images to help lightweight models read blurry/small text cleanly without altering rendered art.
+  - **Daily Quota & Latency Meter (`P18`)**: Live daily API counter, cache/skip savings, and average latency per image (`#quota-mini-badge` and Settings progress bar with daily rollover + reset button).
+  - **Advanced Local Text Detector (`P24`)**: Zero-CDN in-browser detector for light/dark speech bubbles and borderless floating text over artwork, with WebGPU probe and pluggable local `.onnx` metadata support.
+  - **Targeted Quick Re-translate (`P30`)**: Per-panel dropdown and right-click context submenu with instant strategies (*ลองโมเดลสำรอง*, *ปรับสำนวนธรรมชาติขึ้น*, *คงทับศัพท์อังกฤษ*, *แปลเสียงประกอบ (SFX) ด้วย*, *เน้นจับกรอบข้อความละเอียด*).
+  - **Perceptual Image Hash Cache (`P32`)**: 256-bit area-averaged `dHash` reusing cached panel translations across domain changes, mirror CDN URLs, or repeated flashback scenes with zero repeat API calls.
 
 ## Loading the Extension in Chrome
 

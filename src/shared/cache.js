@@ -5,6 +5,11 @@
  */
 
 import { deriveSeriesPrefix } from './glossary.js';
+import {
+  DEFAULT_DHASH_MAX_DISTANCE,
+  hammingDistanceHex,
+  isDegenerateDHash,
+} from './dhash.js';
 
 const DB_NAME = 'manga_translator_cache';
 const STORE_NAME = 'panels';
@@ -480,6 +485,7 @@ export async function setCachedPanel(entry, store, options = {}) {
     chapterUrl,
     panelKey,
     settingsHash,
+    dhash: typeof entry.dhash === 'string' ? entry.dhash.trim().toLowerCase() : '',
     regions: Array.isArray(entry.regions) ? cloneRecord(entry.regions) : [],
     originalWidth: Number.isFinite(entry.originalWidth) ? entry.originalWidth : 0,
     originalHeight: Number.isFinite(entry.originalHeight) ? entry.originalHeight : 0,
@@ -520,6 +526,57 @@ export async function getCachedChapterPanels(chapterUrl, store) {
   if (!normChapter) return [];
   const resolved = resolveCacheStore(store);
   return await resolved.getByChapter(normChapter);
+}
+
+/**
+ * Finds the closest non-degenerate cached panel record matching `dhash` + `settingsHash`
+ * within `maxDistance` Hamming bits (for cross-domain or flashback cache hits).
+ */
+export async function findCachedPanelByDHash(
+  { dhash, settingsHash, maxDistance = DEFAULT_DHASH_MAX_DISTANCE } = {},
+  store,
+) {
+  const cleanHash = typeof dhash === 'string' ? dhash.trim().toLowerCase() : '';
+  const cleanSettingsHash = typeof settingsHash === 'string' ? settingsHash.trim() : '';
+  if (!cleanHash || !cleanSettingsHash || isDegenerateDHash(cleanHash)) {
+    return null;
+  }
+
+  const limit =
+    Number.isFinite(maxDistance) && maxDistance >= 0 ? Math.round(maxDistance) : DEFAULT_DHASH_MAX_DISTANCE;
+  const resolved = resolveCacheStore(store);
+  if (typeof resolved.getAll !== 'function') {
+    return null;
+  }
+
+  const all = await resolved.getAll();
+  let bestRecord = null;
+  let bestDistance = Number.POSITIVE_INFINITY;
+
+  for (const rec of all) {
+    if (!rec || rec.settingsHash !== cleanSettingsHash || !Array.isArray(rec.regions)) {
+      continue;
+    }
+    const candHash = typeof rec.dhash === 'string' ? rec.dhash.trim().toLowerCase() : '';
+    if (!candHash || candHash.length !== cleanHash.length || isDegenerateDHash(candHash)) {
+      continue;
+    }
+    const distance = hammingDistanceHex(cleanHash, candHash);
+    if (distance > limit) continue;
+    if (
+      distance < bestDistance ||
+      (distance === bestDistance && Number(rec.updatedAt || 0) > Number(bestRecord?.updatedAt || 0))
+    ) {
+      bestDistance = distance;
+      bestRecord = rec;
+    }
+  }
+
+  if (!bestRecord) return null;
+  return {
+    record: cloneRecord(bestRecord),
+    distance: bestDistance,
+  };
 }
 
 /**

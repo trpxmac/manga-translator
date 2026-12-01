@@ -10,12 +10,20 @@ import {
   clearCachedChapter,
   clearCachedSeries,
   deleteCachedPanel,
+  findCachedPanelByDHash,
   getCacheStats,
   getCachedChapterPanels,
   getCachedPanel,
   normalizeChapterUrl,
   setCachedPanel,
 } from '../shared/cache.js';
+import { computeDHashFromImage } from '../shared/dhash.js';
+import {
+  formatQuotaSummary,
+  getDailyQuotaStats,
+  recordQuotaEvent,
+  resetDailyQuotaStats,
+} from '../shared/quotaTracker.js';
 import {
   buildReaderImageFilter,
   extractSiteHostname,
@@ -35,10 +43,16 @@ import {
   shouldAbortOnTabEvent,
 } from '../shared/viewportQueue.js';
 import { planPanelBatches } from '../ai/batcher.js';
+import { evaluatePreApiFilter } from '../ai/preFilter.js';
 import { PROVIDER_DEFAULT_MODELS, isAbortError } from '../ai/providers.js';
+import { RETRANSLATE_PRESETS } from '../ai/retranslatePresets.js';
 import { translatePanel, translatePanelBatch } from '../ai/translator.js';
 import { loadBundledThaiFonts } from '../render/fontLoader.js';
 import { renderTranslatedPanel } from '../render/canvasRenderer.js';
+import {
+  getLocalDetectorStatus,
+  saveLocalOnnxModelMeta,
+} from '../render/localTextDetector.js';
 
 const els = {
   translateBtn: document.getElementById('translate-btn'),
@@ -50,6 +64,7 @@ const els = {
   glossaryToggleBtn: document.getElementById('glossary-toggle-btn'),
   progressBar: document.getElementById('progress-bar'),
   progressText: document.getElementById('progress-text'),
+  quotaMiniBadge: document.getElementById('quota-mini-badge'),
   progressPercent: document.getElementById('progress-percent'),
   statusMessage: document.getElementById('status-message'),
 
@@ -58,6 +73,7 @@ const els = {
   apiKeyInput: document.getElementById('api-key-input'),
   baseUrlInput: document.getElementById('base-url-input'),
   modelInput: document.getElementById('model-input'),
+  fallbackModelInput: document.getElementById('fallback-model-input'),
   styleModeSelect: document.getElementById('style-mode-select'),
   skipSfxCheckbox: document.getElementById('skip-sfx-checkbox'),
   overlayInPageCheckbox: document.getElementById('overlay-in-page-checkbox'),
@@ -69,11 +85,22 @@ const els = {
   autoTranslateSiteCheckbox: document.getElementById('auto-translate-site-checkbox'),
   autoTranslateSiteLabel: document.getElementById('auto-translate-site-label'),
   warmPaperCheckbox: document.getElementById('warm-paper-checkbox'),
+  preApiFilterCheckbox: document.getElementById('pre-api-filter-checkbox'),
+  enhanceApiImageCheckbox: document.getElementById('enhance-api-image-checkbox'),
+  advancedDetectorCheckbox: document.getElementById('advanced-detector-checkbox'),
+  dhashCacheCheckbox: document.getElementById('dhash-cache-checkbox'),
+  detectorBackendStatus: document.getElementById('detector-backend-status'),
+  onnxModelBtn: document.getElementById('onnx-model-btn'),
+  onnxModelInput: document.getElementById('onnx-model-input'),
   nightDimmerRange: document.getElementById('night-dimmer-range'),
   nightDimmerValue: document.getElementById('night-dimmer-value'),
   autoScrollSpeedInput: document.getElementById('autoscroll-speed-input'),
   theaterWidthSelect: document.getElementById('theater-width-select'),
   maxCacheMbInput: document.getElementById('max-cache-mb-input'),
+  dailyQuotaLimitInput: document.getElementById('daily-quota-limit-input'),
+  quotaStatsSummary: document.getElementById('quota-stats-summary'),
+  quotaProgressBar: document.getElementById('quota-progress-bar'),
+  quotaResetBtn: document.getElementById('quota-reset-btn'),
   cacheStatsSummary: document.getElementById('cache-stats-summary'),
   cacheSeriesList: document.getElementById('cache-series-list'),
   cacheClearAllBtn: document.getElementById('cache-clear-all-btn'),
@@ -182,6 +209,9 @@ function applySettingsToForm(settings) {
   els.apiKeyInput.value = settings.apiKey || '';
   els.baseUrlInput.value = settings.baseUrl || '';
   els.modelInput.value = settings.model || PROVIDER_DEFAULT_MODELS[settings.provider] || '';
+  if (els.fallbackModelInput) {
+    els.fallbackModelInput.value = settings.fallbackModel || '';
+  }
   els.styleModeSelect.value = settings.styleMode || DEFAULT_SETTINGS.styleMode;
   els.skipSfxCheckbox.checked = Boolean(settings.skipSfx);
   if (els.overlayInPageCheckbox) {
@@ -204,6 +234,23 @@ function applySettingsToForm(settings) {
   }
   if (els.warmPaperCheckbox) {
     els.warmPaperCheckbox.checked = Boolean(settings.warmPaper);
+  }
+  if (els.preApiFilterCheckbox) {
+    els.preApiFilterCheckbox.checked = Boolean(settings.preApiFilter);
+  }
+  if (els.enhanceApiImageCheckbox) {
+    els.enhanceApiImageCheckbox.checked = Boolean(settings.enhanceApiImage);
+  }
+  if (els.advancedDetectorCheckbox) {
+    els.advancedDetectorCheckbox.checked = Boolean(settings.advancedLocalDetector);
+  }
+  if (els.dhashCacheCheckbox) {
+    els.dhashCacheCheckbox.checked = Boolean(settings.dhashCache);
+  }
+  if (els.dailyQuotaLimitInput) {
+    els.dailyQuotaLimitInput.value = String(
+      settings.dailyQuotaLimit ?? DEFAULT_SETTINGS.dailyQuotaLimit,
+    );
   }
   if (els.nightDimmerRange) {
     const dim = Number(settings.nightDimmer ?? DEFAULT_SETTINGS.nightDimmer);
@@ -276,6 +323,64 @@ async function refreshCacheStatsUi() {
   } catch {
     els.cacheStatsSummary.textContent = 'ไม่สามารถอ่านสถิติแคชได้';
   }
+}
+
+async function refreshQuotaUi(settings = currentSettings) {
+  try {
+    const limit = Number(settings?.dailyQuotaLimit ?? DEFAULT_SETTINGS.dailyQuotaLimit ?? 250);
+    const stats = await getDailyQuotaStats();
+    if (els.quotaStatsSummary) {
+      els.quotaStatsSummary.textContent = formatQuotaSummary(stats, limit);
+    }
+    if (els.quotaProgressBar) {
+      const pct = limit > 0 ? Math.min(100, Math.round((stats.apiCalls / limit) * 100)) : 0;
+      els.quotaProgressBar.value = pct;
+      els.quotaProgressBar.setAttribute('aria-valuenow', String(pct));
+    }
+    if (els.quotaMiniBadge) {
+      const speed =
+        stats.avgMsPerCall > 0 ? ` • ${(stats.avgMsPerCall / 1000).toFixed(1)}s` : '';
+      els.quotaMiniBadge.textContent = `API: ${stats.apiCalls}/${limit}${speed}`;
+    }
+  } catch {
+    // Ignore quota UI update errors
+  }
+}
+
+async function refreshDetectorStatusUi() {
+  if (!els.detectorBackendStatus) return;
+  try {
+    const status = await getLocalDetectorStatus();
+    const gpuLabel = status.webgpuAvailable ? 'WebGPU พร้อม' : 'JS Fallback';
+    const modelLabel = status.customModelName
+      ? ` • ONNX: ${status.customModelName}`
+      : '';
+    els.detectorBackendStatus.textContent = `Local Detector: ${status.activeBackend} (${gpuLabel}${modelLabel})`;
+  } catch {
+    els.detectorBackendStatus.textContent = 'Local Detector: local-stroke-js';
+  }
+}
+
+function extractSmallRgbaForPreFilter(drawable, maxWidth = 240) {
+  if (!drawable) return null;
+  const origW = Number(drawable.naturalWidth || drawable.width || 0);
+  const origH = Number(drawable.naturalHeight || drawable.height || 0);
+  if (origW <= 0 || origH <= 0) return null;
+
+  const scale = origW > maxWidth ? maxWidth / origW : 1;
+  const w = Math.max(2, Math.round(origW * scale));
+  const h = Math.max(2, Math.round(origH * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx || typeof ctx.getImageData !== 'function') return null;
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(drawable, 0, 0, w, h);
+  const imgData = ctx.getImageData(0, 0, w, h);
+  return imgData?.data ? { rgbaData: imgData.data, width: w, height: h } : null;
 }
 
 async function syncPanelOverlayToPage(
@@ -446,15 +551,30 @@ function createPanelCard(index) {
   badge.className = 'panel-badge';
   badge.textContent = `ภาพที่ ${index + 1}`;
 
+  const controls = document.createElement('div');
+  controls.className = 'retranslate-controls';
+
+  const presetSelect = document.createElement('select');
+  presetSelect.className = 'retranslate-preset-select';
+  presetSelect.setAttribute('aria-label', `คำสั่งแปลใหม่ภาพที่ ${index + 1}`);
+  for (const preset of RETRANSLATE_PRESETS) {
+    const opt = document.createElement('option');
+    opt.value = preset.id;
+    opt.textContent = preset.label;
+    opt.title = preset.description;
+    presetSelect.appendChild(opt);
+  }
+
   const retryBtn = document.createElement('button');
   retryBtn.type = 'button';
   retryBtn.className = 'retranslate-panel-btn';
   retryBtn.textContent = 'Re-translate this panel';
   retryBtn.addEventListener('click', () => {
-    retranslateSinglePanel(index);
+    retranslateSinglePanel(index, { preset: presetSelect.value || 'default' });
   });
 
-  header.append(badge, retryBtn);
+  controls.append(presetSelect, retryBtn);
+  header.append(badge, controls);
 
   const canvas = document.createElement('canvas');
   canvas.className = 'panel-canvas';
@@ -464,7 +584,7 @@ function createPanelCard(index) {
   statusEl.textContent = 'กำลังรอแปล...';
 
   card.append(header, canvas, statusEl);
-  return { card, canvas, statusEl, retryBtn };
+  return { card, canvas, statusEl, retryBtn, presetSelect };
 }
 
 function renderGlossaryList() {
@@ -598,6 +718,7 @@ async function tryRestoreCachedChapter(chapterUrl) {
       translatedCanvas: rendered.canvas,
       regions,
       settingsHash: rec.settingsHash,
+      dhash: rec.dhash || '',
       cacheKey: rec.key,
       ...ui,
     };
@@ -657,12 +778,16 @@ async function reRenderAllPanelsForFontScale(fontScale) {
   }
 }
 
-async function retranslateSinglePanel(panelIndex) {
+async function retranslateSinglePanel(panelIndex, { preset = 'default' } = {}) {
   const state = panelStates[panelIndex];
   if (!state || state.retrying) return;
 
   state.retrying = true;
   state.retryBtn.disabled = true;
+  if (state.presetSelect) {
+    state.presetSelect.value = preset || 'default';
+    state.presetSelect.disabled = true;
+  }
   state.card.classList.add('is-loading');
   state.statusEl.hidden = false;
   state.statusEl.classList.remove('is-error');
@@ -690,16 +815,30 @@ async function retranslateSinglePanel(panelIndex) {
       state.originalImage = await decodeBlobToImage(state.originalBlob);
     }
 
+    const dhash =
+      state.dhash ||
+      (await computeDHashFromImage(state.originalBlob || state.originalImage).catch(() => ''));
     const result = await translatePanel({
       chapterUrl: currentChapterUrl,
       panelKey: state.panelKey,
       panelIndex: state.index,
+      panelSrc: state.panel?.src || '',
       imageInput: state.originalBlob,
       settings: effectiveSettings,
       glossaryEntries: matchedGlossary.entries,
       seriesPrefix: matchedGlossary.seriesPrefix,
       bypassCache: true,
+      skipPreFilter: true,
+      retranslatePreset: preset,
+      dhash,
     });
+
+    await recordQuotaEvent({
+      apiCalls: result.apiCallCount || 1,
+      panelsTranslated: 1,
+      durationMs: result.durationMs || 0,
+    });
+    await refreshQuotaUi();
 
     const regions = Array.isArray(result.regions) ? result.regions : [];
     await setCachedPanel(
@@ -709,6 +848,7 @@ async function retranslateSinglePanel(panelIndex) {
         panelKey: state.panelKey,
         panelIndex: state.index,
         settingsHash: result.settingsHash,
+        dhash: result.dhash || dhash,
         regions,
         glossaryUpdates: result.glossaryUpdates,
         apiImageMeta: result.apiImageMeta,
@@ -726,16 +866,19 @@ async function retranslateSinglePanel(panelIndex) {
       sourceImage: state.originalImage,
       regions,
       fontScale: currentSettings.fontScale,
-      skipSfx: currentSettings.skipSfx,
+      skipSfx: preset === 'include_sfx' ? false : currentSettings.skipSfx,
       includeDataUrl: false,
     });
 
     state.regions = regions;
     state.settingsHash = result.settingsHash;
+    state.dhash = result.dhash || dhash;
     state.cacheKey = result.cacheKey;
     state.translatedCanvas = rendered.canvas;
     state.card.classList.remove('is-loading');
     state.card.setAttribute('data-translated-text', buildTranslatedTextAttr(regions));
+    state.card.setAttribute('data-last-preset', result.appliedPreset || preset || 'default');
+    state.card.removeAttribute('data-skipped-reason');
     state.canvas.classList.add('is-revealed');
     state.statusEl.hidden = true;
 
@@ -760,6 +903,7 @@ async function retranslateSinglePanel(panelIndex) {
   } finally {
     state.retrying = false;
     state.retryBtn.disabled = false;
+    if (state.presetSelect) state.presetSelect.disabled = false;
   }
 }
 
@@ -781,6 +925,7 @@ async function syncChapterEntriesToHash(completedEntries, targetHash) {
         panelKey: item.panelKey,
         panelIndex: item.panelIndex,
         settingsHash: targetHash,
+        dhash: item.dhash || '',
         regions: item.regions,
         glossaryUpdates: item.glossaryUpdates,
         apiImageMeta: item.apiImageMeta,
@@ -930,6 +1075,7 @@ async function translateChapter() {
         apiImageMeta,
         finalCacheKey,
         finalHash,
+        dhash = '',
         saveCacheRecord = false,
       },
     ) {
@@ -943,6 +1089,7 @@ async function translateChapter() {
             panelKey,
             panelIndex: i,
             settingsHash: finalHash,
+            dhash,
             regions,
             glossaryUpdates,
             apiImageMeta,
@@ -987,6 +1134,7 @@ async function translateChapter() {
         translatedCanvas: rendered.canvas,
         regions,
         settingsHash: finalHash,
+        dhash,
         cacheKey: finalCacheKey,
         ...ui,
       };
@@ -1003,6 +1151,7 @@ async function translateChapter() {
         panelKey,
         panelIndex: i,
         settingsHash: finalHash,
+        dhash,
         regions,
         glossaryUpdates,
         apiImageMeta,
@@ -1076,7 +1225,9 @@ async function translateChapter() {
         let apiImageMeta = null;
         let finalCacheKey = expectedCacheKey;
         let finalHash = preHash;
+        let panelDHash = '';
         let saveCacheRecord = false;
+        let skippedReason = '';
 
         const existingCache = await getCachedPanel(expectedCacheKey);
         if (existingCache && existingCache.originalBlob) {
@@ -1087,6 +1238,9 @@ async function translateChapter() {
             ? existingCache.glossaryUpdates
             : [];
           apiImageMeta = existingCache.apiImageMeta ?? null;
+          panelDHash = existingCache.dhash || '';
+          await recordQuotaEvent({ cacheHits: 1 });
+          await refreshQuotaUi();
         } else if (existingCache && Array.isArray(existingCache.regions)) {
           // Metadata-only hit after LRU blob eviction: re-fetch raw image with 0 Vision AI calls
           originalBlob = await fetchPanelBlob(panel, signal, {
@@ -1101,7 +1255,10 @@ async function translateChapter() {
             ? existingCache.glossaryUpdates
             : [];
           apiImageMeta = existingCache.apiImageMeta ?? null;
+          panelDHash = existingCache.dhash || '';
           saveCacheRecord = true;
+          await recordQuotaEvent({ cacheHits: 1 });
+          await refreshQuotaUi();
         } else {
           originalBlob = await fetchPanelBlob(panel, signal, {
             referer: currentChapterUrl,
@@ -1112,27 +1269,81 @@ async function translateChapter() {
           originalImage = await decodeBlobToImage(originalBlob);
           if (signal.aborted || runId !== activeRunId) return;
 
-          const result = await translatePanel({
-            chapterUrl: currentChapterUrl,
-            panelKey,
-            panelIndex: i,
-            imageInput: originalBlob,
-            settings: effectiveSettings,
-            glossaryEntries: preGlossary.entries,
-            seriesPrefix: preGlossary.seriesPrefix,
-            previousContext: previousContextLines.slice(-6).join('\n'),
-            signal,
-          });
-          if (signal.aborted || runId !== activeRunId) return;
+          panelDHash = await computeDHashFromImage(originalImage).catch(() => '');
+          let handled = false;
 
-          regions = Array.isArray(result.regions) ? result.regions : [];
-          glossaryUpdates = Array.isArray(result.glossaryUpdates)
-            ? result.glossaryUpdates
-            : [];
-          apiImageMeta = result.apiImageMeta ?? null;
-          finalCacheKey = result.cacheKey || expectedCacheKey;
-          finalHash = result.settingsHash || preHash;
-          saveCacheRecord = true;
+          if (effectiveSettings.dhashCache && panelDHash) {
+            const dhashHit = await findCachedPanelByDHash({
+              dhash: panelDHash,
+              settingsHash: preHash,
+            });
+            if (dhashHit?.record) {
+              regions = Array.isArray(dhashHit.record.regions) ? dhashHit.record.regions : [];
+              glossaryUpdates = Array.isArray(dhashHit.record.glossaryUpdates)
+                ? dhashHit.record.glossaryUpdates
+                : [];
+              apiImageMeta = dhashHit.record.apiImageMeta ?? null;
+              saveCacheRecord = true;
+              handled = true;
+              ui.card.setAttribute('data-cache-hit', 'dhash');
+              await recordQuotaEvent({ cacheHits: 1, dhashHits: 1 });
+              await refreshQuotaUi();
+            }
+          }
+
+          if (!handled && effectiveSettings.preApiFilter) {
+            const sample = extractSmallRgbaForPreFilter(originalImage);
+            const preCheck = evaluatePreApiFilter({
+              src: panel.src || '',
+              rgbaData: sample?.rgbaData || null,
+              width: sample?.width || 0,
+              height: sample?.height || 0,
+            });
+            if (preCheck.skip) {
+              regions = [];
+              glossaryUpdates = [];
+              apiImageMeta = null;
+              saveCacheRecord = false;
+              skippedReason = preCheck.reason || 'pre_filtered';
+              handled = true;
+              ui.card.setAttribute('data-skipped-reason', skippedReason);
+              await recordQuotaEvent({ skippedPanels: 1 });
+              await refreshQuotaUi();
+            }
+          }
+
+          if (!handled) {
+            const result = await translatePanel({
+              chapterUrl: currentChapterUrl,
+              panelKey,
+              panelIndex: i,
+              panelSrc: panel.src || '',
+              imageInput: originalBlob,
+              settings: effectiveSettings,
+              glossaryEntries: preGlossary.entries,
+              seriesPrefix: preGlossary.seriesPrefix,
+              previousContext: previousContextLines.slice(-6).join('\n'),
+              dhash: panelDHash,
+              skipPreFilter: true,
+              signal,
+            });
+            if (signal.aborted || runId !== activeRunId) return;
+
+            regions = Array.isArray(result.regions) ? result.regions : [];
+            glossaryUpdates = Array.isArray(result.glossaryUpdates)
+              ? result.glossaryUpdates
+              : [];
+            apiImageMeta = result.apiImageMeta ?? null;
+            finalCacheKey = result.cacheKey || expectedCacheKey;
+            finalHash = result.settingsHash || preHash;
+            saveCacheRecord = true;
+            await recordQuotaEvent({
+              apiCalls: result.apiCallCount || 1,
+              panelsTranslated: 1,
+              durationMs: result.durationMs || 0,
+            });
+            await refreshQuotaUi();
+          }
         }
 
         await commitRenderedPanel(i, {
@@ -1146,8 +1357,13 @@ async function translateChapter() {
           apiImageMeta,
           finalCacheKey,
           finalHash,
+          dhash: panelDHash,
           saveCacheRecord,
         });
+        if (skippedReason) {
+          ui.statusEl.hidden = false;
+          ui.statusEl.textContent = `ข้ามก่อนยิง AI (${skippedReason})`;
+        }
       } catch (err) {
         if (isAbortError(err) || signal.aborted || runId !== activeRunId) {
           ui.card.classList.remove('is-loading');
@@ -1218,6 +1434,7 @@ async function translateChapter() {
       }
 
       try {
+        const toTranslate = [];
         for (const entry of uncached) {
           if (signal.aborted || runId !== activeRunId) return;
           entry.originalBlob = await fetchPanelBlob(entry.panel, signal, {
@@ -1226,14 +1443,131 @@ async function translateChapter() {
           });
           if (signal.aborted || runId !== activeRunId) return;
           entry.originalImage = await decodeBlobToImage(entry.originalBlob);
+          entry.dhash = await computeDHashFromImage(entry.originalImage).catch(() => '');
+
+          if (effectiveSettings.dhashCache && entry.dhash) {
+            const dhashHit = await findCachedPanelByDHash({
+              dhash: entry.dhash,
+              settingsHash: preHash,
+            });
+            if (dhashHit?.record) {
+              entry.ui.card.setAttribute('data-cache-hit', 'dhash');
+              await recordQuotaEvent({ cacheHits: 1, dhashHits: 1 });
+              await refreshQuotaUi();
+              await commitRenderedPanel(entry.index, {
+                panel: entry.panel,
+                panelKey: entry.panelKey,
+                ui: entry.ui,
+                originalBlob: entry.originalBlob,
+                originalImage: entry.originalImage,
+                regions: Array.isArray(dhashHit.record.regions) ? dhashHit.record.regions : [],
+                glossaryUpdates: Array.isArray(dhashHit.record.glossaryUpdates)
+                  ? dhashHit.record.glossaryUpdates
+                  : [],
+                apiImageMeta: dhashHit.record.apiImageMeta ?? null,
+                finalCacheKey: buildPanelCacheKey({
+                  chapterUrl: currentChapterUrl,
+                  panelKey: entry.panelKey,
+                  settingsHash: preHash,
+                }),
+                finalHash: preHash,
+                dhash: entry.dhash,
+                saveCacheRecord: true,
+              });
+              continue;
+            }
+          }
+
+          if (effectiveSettings.preApiFilter) {
+            const sample = extractSmallRgbaForPreFilter(entry.originalImage);
+            const preCheck = evaluatePreApiFilter({
+              src: entry.panel?.src || '',
+              rgbaData: sample?.rgbaData || null,
+              width: sample?.width || 0,
+              height: sample?.height || 0,
+            });
+            if (preCheck.skip) {
+              entry.ui.card.setAttribute('data-skipped-reason', preCheck.reason || 'pre_filtered');
+              await recordQuotaEvent({ skippedPanels: 1 });
+              await refreshQuotaUi();
+              await commitRenderedPanel(entry.index, {
+                panel: entry.panel,
+                panelKey: entry.panelKey,
+                ui: entry.ui,
+                originalBlob: entry.originalBlob,
+                originalImage: entry.originalImage,
+                regions: [],
+                glossaryUpdates: [],
+                apiImageMeta: null,
+                finalCacheKey: '',
+                finalHash: preHash,
+                dhash: entry.dhash,
+                saveCacheRecord: false,
+              });
+              entry.ui.statusEl.hidden = false;
+              entry.ui.statusEl.textContent = `ข้ามก่อนยิง AI (${preCheck.reason || 'pre_filtered'})`;
+              continue;
+            }
+          }
+
+          toTranslate.push(entry);
+        }
+
+        if (toTranslate.length === 0 || signal.aborted || runId !== activeRunId) {
+          return;
+        }
+
+        if (toTranslate.length === 1) {
+          const single = toTranslate[0];
+          const res = await translatePanel({
+            chapterUrl: currentChapterUrl,
+            panelKey: single.panelKey,
+            panelIndex: single.index,
+            panelSrc: single.panel?.src || '',
+            imageInput: single.originalBlob,
+            settings: effectiveSettings,
+            glossaryEntries: preGlossary.entries,
+            seriesPrefix: preGlossary.seriesPrefix,
+            previousContext: previousContextLines.slice(-6).join('\n'),
+            dhash: single.dhash,
+            skipPreFilter: true,
+            signal,
+          });
+          if (signal.aborted || runId !== activeRunId) return;
+          await recordQuotaEvent({
+            apiCalls: res.apiCallCount || 1,
+            panelsTranslated: 1,
+            durationMs: res.durationMs || 0,
+          });
+          await refreshQuotaUi();
+          await commitRenderedPanel(single.index, {
+            panel: single.panel,
+            panelKey: single.panelKey,
+            ui: single.ui,
+            originalBlob: single.originalBlob,
+            originalImage: single.originalImage,
+            regions: Array.isArray(res.regions) ? res.regions : [],
+            glossaryUpdates: Array.isArray(res.glossaryUpdates) ? res.glossaryUpdates : [],
+            apiImageMeta: res.apiImageMeta ?? null,
+            finalCacheKey: res.cacheKey || buildPanelCacheKey({
+              chapterUrl: currentChapterUrl,
+              panelKey: single.panelKey,
+              settingsHash: preHash,
+            }),
+            finalHash: res.settingsHash || preHash,
+            dhash: single.dhash,
+            saveCacheRecord: true,
+          });
+          return;
         }
 
         const batchResults = await translatePanelBatch({
           chapterUrl: currentChapterUrl,
-          items: uncached.map((entry) => ({
+          items: toTranslate.map((entry) => ({
             panelIndex: entry.index,
             panelKey: entry.panelKey,
             imageInput: entry.originalBlob,
+            dhash: entry.dhash,
           })),
           settings: effectiveSettings,
           glossaryEntries: preGlossary.entries,
@@ -1244,8 +1578,16 @@ async function translateChapter() {
         });
         if (signal.aborted || runId !== activeRunId) return;
 
-        for (let idx = 0; idx < uncached.length; idx += 1) {
-          const entry = uncached[idx];
+        const batchDuration = Number(batchResults[0]?.durationMs || 0);
+        await recordQuotaEvent({
+          apiCalls: 1,
+          panelsTranslated: toTranslate.length,
+          durationMs: batchDuration,
+        });
+        await refreshQuotaUi();
+
+        for (let idx = 0; idx < toTranslate.length; idx += 1) {
+          const entry = toTranslate[idx];
           const res = batchResults[idx] || {};
           await commitRenderedPanel(entry.index, {
             panel: entry.panel,
@@ -1262,6 +1604,7 @@ async function translateChapter() {
               settingsHash: preHash,
             }),
             finalHash: res.settingsHash || preHash,
+            dhash: entry.dhash,
             saveCacheRecord: true,
           });
         }
@@ -1417,6 +1760,8 @@ function wireEvents() {
         }
       }
       syncAutoTranslateSiteUi(currentChapterUrl, currentSettings);
+      await refreshQuotaUi();
+      await refreshDetectorStatusUi();
       await refreshCacheStatsUi();
     }
   });
@@ -1445,6 +1790,31 @@ function wireEvents() {
     await clearCachedSeries(prefix);
     await refreshCacheStatsUi();
     setStatusMessage(`ล้างแคชของ ${prefix} แล้ว`);
+  });
+
+  els.quotaResetBtn?.addEventListener('click', async () => {
+    await resetDailyQuotaStats();
+    await refreshQuotaUi();
+    setStatusMessage('รีเซ็ตตัวนับโควต้ารายวันแล้ว');
+  });
+
+  els.onnxModelBtn?.addEventListener('click', () => {
+    if (els.onnxModelInput) {
+      els.onnxModelInput.value = '';
+      els.onnxModelInput.click();
+    }
+  });
+
+  els.onnxModelInput?.addEventListener('change', async () => {
+    const file = els.onnxModelInput.files?.[0];
+    if (!file) return;
+    await saveLocalOnnxModelMeta({
+      name: file.name,
+      sizeBytes: file.size,
+      updatedAt: Date.now(),
+    });
+    await refreshDetectorStatusUi();
+    setStatusMessage(`บันทึกข้อมูลโมเดลในเครื่อง ${file.name} แล้ว`);
   });
 
   els.cacheClearAllBtn?.addEventListener('click', async () => {
@@ -1498,6 +1868,7 @@ function wireEvents() {
       apiKey: els.apiKeyInput.value,
       baseUrl: els.baseUrlInput.value,
       model: els.modelInput.value,
+      fallbackModel: els.fallbackModelInput ? els.fallbackModelInput.value : '',
       styleMode: els.styleModeSelect.value,
       skipSfx: els.skipSfxCheckbox.checked,
       overlayInPage: els.overlayInPageCheckbox ? els.overlayInPageCheckbox.checked : true,
@@ -1508,6 +1879,15 @@ function wireEvents() {
       hideClutter: els.hideClutterCheckbox ? els.hideClutterCheckbox.checked : true,
       autoTranslateSites: nextAutoSites,
       warmPaper: els.warmPaperCheckbox ? els.warmPaperCheckbox.checked : false,
+      preApiFilter: els.preApiFilterCheckbox ? els.preApiFilterCheckbox.checked : false,
+      enhanceApiImage: els.enhanceApiImageCheckbox ? els.enhanceApiImageCheckbox.checked : false,
+      advancedLocalDetector: els.advancedDetectorCheckbox
+        ? els.advancedDetectorCheckbox.checked
+        : false,
+      dhashCache: els.dhashCacheCheckbox ? els.dhashCacheCheckbox.checked : false,
+      dailyQuotaLimit: els.dailyQuotaLimitInput
+        ? els.dailyQuotaLimitInput.value
+        : DEFAULT_SETTINGS.dailyQuotaLimit,
       nightDimmer: els.nightDimmerRange ? els.nightDimmerRange.value : DEFAULT_SETTINGS.nightDimmer,
       autoScrollSpeed: els.autoScrollSpeedInput
         ? els.autoScrollSpeedInput.value
@@ -1517,6 +1897,8 @@ function wireEvents() {
       fontSize: els.fontSizeSelect.value,
     });
     applySettingsToForm(currentSettings);
+    await refreshQuotaUi();
+    await refreshDetectorStatusUi();
     els.settingsPanel.hidden = true;
 
     if (prevOverlay && !currentSettings.overlayInPage && Number.isInteger(currentTabId)) {
@@ -1762,7 +2144,7 @@ function wireEvents() {
             if (found) targetIdx = found.index;
           }
           if (targetIdx !== null && panelStates[targetIdx]) {
-            retranslateSinglePanel(targetIdx);
+            retranslateSinglePanel(targetIdx, { preset: msg.preset || 'default' });
           }
         }
       } else if (msg?.type === 'CHAPTER_TAB_LOADED') {
@@ -1805,6 +2187,8 @@ async function init() {
   currentSettings = await getSettings();
   applySettingsToForm(currentSettings);
   updateProgress(0, 0);
+  await refreshQuotaUi();
+  await refreshDetectorStatusUi();
 
   try {
     const tabResp = await chrome.runtime.sendMessage({ type: 'GET_ACTIVE_CHAPTER_TAB' });

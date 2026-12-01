@@ -34,6 +34,7 @@
     <div class="progress-section">
       <div class="progress-meta">
         <span id="progress-text">0 / 0 รูป</span>
+        <span id="quota-mini-badge" class="quota-mini-badge">API: 0</span>
         <span id="progress-percent">0%</span>
       </div>
       <progress id="progress-bar" value="0" max="100" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100"></progress>
@@ -67,6 +68,11 @@
       <label class="field">
         <span>Model</span>
         <input id="model-input" name="model" type="text" placeholder="e.g. gemini-2.5-flash" />
+      </label>
+
+      <label class="field">
+        <span>โมเดลสำรองสำหรับ Re-translate ด่วน (ไม่บังคับ)</span>
+        <input id="fallback-model-input" name="fallbackModel" type="text" placeholder="e.g. gemini-2.5-flash / gemini-2.5-pro" />
       </label>
 
       <label class="field">
@@ -123,6 +129,32 @@
         <span>โทนกระดาษอุ่นถนอมสายตา (Warm Paper)</span>
       </label>
 
+      <label class="checkbox-field" for="pre-api-filter-checkbox">
+        <input id="pre-api-filter-checkbox" name="preApiFilter" type="checkbox" />
+        <span>ข้ามแบนเนอร์เครดิต / ภาพไร้ข้อความก่อนยิง AI (P5)</span>
+      </label>
+
+      <label class="checkbox-field" for="enhance-api-image-checkbox">
+        <input id="enhance-api-image-checkbox" name="enhanceApiImage" type="checkbox" />
+        <span>เร่งความคมชัด (Sharpen + Contrast) ก่อนส่ง AI (P16)</span>
+      </label>
+
+      <label class="checkbox-field" for="advanced-detector-checkbox">
+        <input id="advanced-detector-checkbox" name="advancedLocalDetector" type="checkbox" />
+        <span>ตรวจจับข้อความขั้นสูงในเครื่อง: บับเบิลมืด &amp; ตัวลอย (P24)</span>
+      </label>
+
+      <label class="checkbox-field" for="dhash-cache-checkbox">
+        <input id="dhash-cache-checkbox" name="dhashCache" type="checkbox" />
+        <span>จำแคชด้วยแฮชภาพ (dHash) ข้ามโดเมน / Flashback (P32)</span>
+      </label>
+
+      <div id="detector-status-box" class="detector-status-box">
+        <span id="detector-backend-status" class="detector-backend-status">Local Detector: กำลังตรวจสอบ...</span>
+        <button id="onnx-model-btn" type="button" class="btn btn-secondary btn-compact">โหลดโมเดล .onnx</button>
+        <input id="onnx-model-input" type="file" accept=".onnx" hidden />
+      </div>
+
       <div class="inline-two-col">
         <label class="field" for="night-dimmer-range">
           <span>ลดแสงจ้ากลางคืน: <strong id="night-dimmer-value">100%</strong></span>
@@ -150,6 +182,19 @@
           <input id="max-cache-mb-input" name="maxCacheMb" type="number" min="20" max="2048" value="200" />
         </label>
       </div>
+
+      <label class="field" for="daily-quota-limit-input">
+        <span>เป้าโควต้า API รายวัน (รูป/วัน)</span>
+        <input id="daily-quota-limit-input" name="dailyQuotaLimit" type="number" min="10" max="10000" value="250" />
+      </label>
+    </div>
+
+    <div id="quota-stats-box" class="quota-stats-box">
+      <div class="cache-stats-header">
+        <span id="quota-stats-summary" class="cache-stats-summary">โควต้าวันนี้: 0 / 250 API</span>
+        <button id="quota-reset-btn" type="button" class="btn btn-secondary btn-compact">รีเซ็ตตัวนับ</button>
+      </div>
+      <progress id="quota-progress-bar" value="0" max="100" aria-label="โควต้ารายวัน"></progress>
     </div>
 
     <div id="cache-stats-box" class="cache-stats-box">

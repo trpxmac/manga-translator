@@ -7,6 +7,8 @@
 
 import { DEFAULT_SETTINGS, SETTING_BOUNDS } from '../shared/constants.js';
 import { annotateBubblesOnCanvas, detectSpeechBubbles } from '../render/bubbleDetector.js';
+import { detectTextRegionsAdvanced } from '../render/localTextDetector.js';
+import { enhanceCanvasForOcr } from './imageEnhancer.js';
 
 export const DEFAULT_BATCH_OPTIONS = Object.freeze({
   maxPanelsPerBatch: 3,
@@ -184,6 +186,8 @@ export async function stitchPanelsForBatch(
     quality = DEFAULT_SETTINGS.jpegQuality,
     separatorHeight = DEFAULT_BATCH_OPTIONS.separatorHeight,
     detectBubbles = false,
+    enhanceForOcr = false,
+    advancedLocalDetector = false,
     canvasFactory,
     encoder,
   } = {},
@@ -312,11 +316,17 @@ export async function stitchPanelsForBatch(
       }
     }
 
+    if (enhanceForOcr) {
+      enhanceCanvasForOcr(canvas);
+    }
+
     let detectedBubbles = [];
-    if (detectBubbles && typeof ctx.getImageData === 'function') {
+    if ((detectBubbles || advancedLocalDetector) && typeof ctx.getImageData === 'function') {
       try {
         const imgData = ctx.getImageData(0, 0, batchWidth, totalHeight);
-        detectedBubbles = detectSpeechBubbles(imgData.data, batchWidth, totalHeight);
+        detectedBubbles = advancedLocalDetector
+          ? detectTextRegionsAdvanced(imgData.data, batchWidth, totalHeight)
+          : detectSpeechBubbles(imgData.data, batchWidth, totalHeight);
         if (detectedBubbles.length > 0) {
           annotateBubblesOnCanvas(canvas, detectedBubbles);
         }

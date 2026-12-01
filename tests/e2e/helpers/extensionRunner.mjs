@@ -315,6 +315,12 @@ export async function launchExtensionContext(options = {}) {
     nightDimmer,
     warmPaper,
     autoScrollSpeed,
+    fallbackModel,
+    preApiFilter,
+    enhanceApiImage,
+    advancedLocalDetector,
+    dhashCache,
+    dailyQuotaLimit,
   } = {}) {
     const sp = await ensureSidePanelPage();
     const providerSel = ['#provider-select', '[name="provider"]'];
@@ -438,6 +444,36 @@ export async function launchExtensionContext(options = {}) {
     if (autoScrollSpeed !== undefined) {
       const asLoc = await firstExistingLocator(sp, ['#autoscroll-speed-input', '[name="autoScrollSpeed"]']);
       if (asLoc) await asLoc.fill(String(autoScrollSpeed));
+    }
+
+    if (fallbackModel !== undefined) {
+      const fmLoc = await firstExistingLocator(sp, ['#fallback-model-input', '[name="fallbackModel"]']);
+      if (fmLoc) await fmLoc.fill(String(fallbackModel));
+    }
+
+    if (preApiFilter !== undefined) {
+      const pfLoc = await firstExistingLocator(sp, ['#pre-api-filter-checkbox', '[name="preApiFilter"]']);
+      if (pfLoc) await pfLoc.setChecked(Boolean(preApiFilter));
+    }
+
+    if (enhanceApiImage !== undefined) {
+      const ehLoc = await firstExistingLocator(sp, ['#enhance-api-image-checkbox', '[name="enhanceApiImage"]']);
+      if (ehLoc) await ehLoc.setChecked(Boolean(enhanceApiImage));
+    }
+
+    if (advancedLocalDetector !== undefined) {
+      const adLoc = await firstExistingLocator(sp, ['#advanced-detector-checkbox', '[name="advancedLocalDetector"]']);
+      if (adLoc) await adLoc.setChecked(Boolean(advancedLocalDetector));
+    }
+
+    if (dhashCache !== undefined) {
+      const dhLoc = await firstExistingLocator(sp, ['#dhash-cache-checkbox', '[name="dhashCache"]']);
+      if (dhLoc) await dhLoc.setChecked(Boolean(dhashCache));
+    }
+
+    if (dailyQuotaLimit !== undefined) {
+      const dqLoc = await firstExistingLocator(sp, ['#daily-quota-limit-input', '[name="dailyQuotaLimit"]']);
+      if (dqLoc) await dqLoc.fill(String(dailyQuotaLimit));
     }
 
     if (fontSize !== undefined) {

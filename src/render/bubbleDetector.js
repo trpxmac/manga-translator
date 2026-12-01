@@ -442,12 +442,19 @@ export function annotateBubblesOnCanvas(canvas, bubbles) {
   ctx.restore();
 }
 
+function resolveBackgroundTypeForBubble(bubble) {
+  if (bubble?.kind === 'floating_text' || bubble?.kind === 'dark_bubble') {
+    return 'complex';
+  }
+  return 'solid';
+}
+
 /**
  * Snaps Vision AI regions back to detected speech-bubble boxes using explicit
  * `bubbleId`, spatial overlap (`IoU >= 0.15`), or cardinality reading-order pairing.
  *
  * @param {Array<Object>} regions
- * @param {Array<{ id: number, box: [number, number, number, number] }>} detectedBubbles
+ * @param {Array<{ id: number, box: [number, number, number, number], kind?: string }>} detectedBubbles
  */
 export function snapRegionsToDetectedBubbles(regions, detectedBubbles) {
   if (!Array.isArray(regions)) return [];
@@ -477,7 +484,7 @@ export function snapRegionsToDetectedBubbles(regions, detectedBubbles) {
     const bubble = bubbleById.get(parsedId);
     if (bubble && !usedIds.has(bubble.id)) {
       r.box = [...bubble.box];
-      r.backgroundType = 'solid';
+      r.backgroundType = resolveBackgroundTypeForBubble(bubble);
       usedIds.add(bubble.id);
       matchedRegionIndices.add(i);
     }
@@ -513,7 +520,7 @@ export function snapRegionsToDetectedBubbles(regions, detectedBubbles) {
     }
     if (bestBubble) {
       r.box = [...bestBubble.box];
-      r.backgroundType = 'solid';
+      r.backgroundType = resolveBackgroundTypeForBubble(bestBubble);
       usedIds.add(bestBubble.id);
       matchedRegionIndices.add(idx);
     } else {
@@ -535,7 +542,7 @@ export function snapRegionsToDetectedBubbles(regions, detectedBubbles) {
       const r = cloned[orderedRegionIndices[k]];
       const b = unusedBubbles[k];
       r.box = [...b.box];
-      r.backgroundType = 'solid';
+      r.backgroundType = resolveBackgroundTypeForBubble(b);
       usedIds.add(b.id);
     }
   }
