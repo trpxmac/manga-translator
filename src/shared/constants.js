@@ -47,6 +47,11 @@ export const DEFAULT_SETTINGS = Object.freeze({
   theaterWidth: '80%',
   smartBatching: false,
   maxCacheMb: 200,
+  autoTranslateSites: Object.freeze([]),
+  autoScrollSpeed: 60,
+  nightDimmer: 100,
+  warmPaper: false,
+  hideClutter: true,
   fontSize: 'medium',
   fontScale: 1.0,
   maxApiWidth: 1000,
@@ -69,6 +74,10 @@ export const SETTING_BOUNDS = Object.freeze({
   maxPrefetchAhead: 8,
   minMaxCacheMb: 20,
   maxMaxCacheMb: 2048,
+  minAutoScrollSpeed: 15,
+  maxAutoScrollSpeed: 300,
+  minNightDimmer: 70,
+  maxNightDimmer: 100,
 });
 
 const THAI_STYLE_TO_MODE = Object.freeze({

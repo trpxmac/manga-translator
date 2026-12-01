@@ -310,6 +310,11 @@ export async function launchExtensionContext(options = {}) {
     theaterMode,
     theaterWidth,
     maxCacheMb,
+    autoTranslateSite,
+    hideClutter,
+    nightDimmer,
+    warmPaper,
+    autoScrollSpeed,
   } = {}) {
     const sp = await ensureSidePanelPage();
     const providerSel = ['#provider-select', '[name="provider"]'];
@@ -402,6 +407,37 @@ export async function launchExtensionContext(options = {}) {
     if (maxCacheMb !== undefined) {
       const mcLoc = await firstExistingLocator(sp, ['#max-cache-mb-input', '[name="maxCacheMb"]']);
       if (mcLoc) await mcLoc.fill(String(maxCacheMb));
+    }
+
+    if (hideClutter !== undefined) {
+      const hcLoc = await firstExistingLocator(sp, ['#hide-clutter-checkbox', '[name="hideClutter"]']);
+      if (hcLoc) await hcLoc.setChecked(Boolean(hideClutter));
+    }
+
+    if (autoTranslateSite !== undefined) {
+      const atLoc = await firstExistingLocator(sp, ['#auto-translate-site-checkbox', '[name="autoTranslateSite"]']);
+      if (atLoc) await atLoc.setChecked(Boolean(autoTranslateSite));
+    }
+
+    if (warmPaper !== undefined) {
+      const wpLoc = await firstExistingLocator(sp, ['#warm-paper-checkbox', '[name="warmPaper"]']);
+      if (wpLoc) await wpLoc.setChecked(Boolean(warmPaper));
+    }
+
+    if (nightDimmer !== undefined) {
+      const ndLoc = await firstExistingLocator(sp, ['#night-dimmer-range', '[name="nightDimmer"]']);
+      if (ndLoc) {
+        await ndLoc.evaluate((el, val) => {
+          el.value = String(val);
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        }, nightDimmer);
+      }
+    }
+
+    if (autoScrollSpeed !== undefined) {
+      const asLoc = await firstExistingLocator(sp, ['#autoscroll-speed-input', '[name="autoScrollSpeed"]']);
+      if (asLoc) await asLoc.fill(String(autoScrollSpeed));
     }
 
     if (fontSize !== undefined) {

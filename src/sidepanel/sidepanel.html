@@ -18,6 +18,7 @@
 
     <div class="toolbar">
       <button id="translate-btn" type="button" class="btn btn-primary">แปลหน้านี้</button>
+      <button id="force-retranslate-btn" type="button" class="btn btn-secondary btn-compact" title="ล้างแคชตอนนี้แล้วแปลใหม่ทั้งหมด">แปลใหม่ทั้งหน้า</button>
       <button id="stop-btn" type="button" class="btn btn-danger" hidden disabled>หยุด</button>
       <button id="toggle-original-btn" type="button" class="btn btn-secondary">ดูต้นฉบับ</button>
       <label class="font-size-control" for="font-size-select">
@@ -106,6 +107,33 @@
         <input id="theater-mode-checkbox" name="theaterMode" type="checkbox" />
         <span>โหมดอ่านสีดำเต็มจอ (Kakao Theater Mode)</span>
       </label>
+
+      <label class="checkbox-field" for="hide-clutter-checkbox">
+        <input id="hide-clutter-checkbox" name="hideClutter" type="checkbox" checked />
+        <span>ซ่อนคอมเมนต์/แบนเนอร์/ปุ่มแชร์ในโหมดอ่าน</span>
+      </label>
+
+      <label class="checkbox-field" for="auto-translate-site-checkbox">
+        <input id="auto-translate-site-checkbox" name="autoTranslateSite" type="checkbox" />
+        <span id="auto-translate-site-label">แปลตอนถัดไปอัตโนมัติบนเว็บนี้</span>
+      </label>
+
+      <label class="checkbox-field" for="warm-paper-checkbox">
+        <input id="warm-paper-checkbox" name="warmPaper" type="checkbox" />
+        <span>โทนกระดาษอุ่นถนอมสายตา (Warm Paper)</span>
+      </label>
+
+      <div class="inline-two-col">
+        <label class="field" for="night-dimmer-range">
+          <span>ลดแสงจ้ากลางคืน: <strong id="night-dimmer-value">100%</strong></span>
+          <input id="night-dimmer-range" name="nightDimmer" type="range" min="70" max="100" step="5" value="100" />
+        </label>
+
+        <label class="field" for="autoscroll-speed-input">
+          <span>ความเร็ว Auto-Scroll (px/s)</span>
+          <input id="autoscroll-speed-input" name="autoScrollSpeed" type="number" min="15" max="300" value="60" />
+        </label>
+      </div>
 
       <div class="inline-two-col">
         <label class="field" for="theater-width-select">

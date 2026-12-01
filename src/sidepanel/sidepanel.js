@@ -7,6 +7,7 @@ import { getSettings, saveSettings } from '../shared/storage.js';
 import {
   buildPanelCacheKey,
   clearAllCache,
+  clearCachedChapter,
   clearCachedSeries,
   deleteCachedPanel,
   getCacheStats,
@@ -15,6 +16,12 @@ import {
   normalizeChapterUrl,
   setCachedPanel,
 } from '../shared/cache.js';
+import {
+  buildReaderImageFilter,
+  extractSiteHostname,
+  isAutoTranslateEnabledForUrl,
+  toggleAutoTranslateSite,
+} from '../shared/readerHelpers.js';
 import {
   deriveSeriesPrefix,
   exportGlossariesJson,
@@ -35,6 +42,7 @@ import { renderTranslatedPanel } from '../render/canvasRenderer.js';
 
 const els = {
   translateBtn: document.getElementById('translate-btn'),
+  forceRetranslateBtn: document.getElementById('force-retranslate-btn'),
   stopBtn: document.getElementById('stop-btn'),
   toggleOriginalBtn: document.getElementById('toggle-original-btn'),
   fontSizeSelect: document.getElementById('font-size-select'),
@@ -57,6 +65,13 @@ const els = {
   viewportFirstCheckbox: document.getElementById('viewport-first-checkbox'),
   smartBatchingCheckbox: document.getElementById('smart-batching-checkbox'),
   theaterModeCheckbox: document.getElementById('theater-mode-checkbox'),
+  hideClutterCheckbox: document.getElementById('hide-clutter-checkbox'),
+  autoTranslateSiteCheckbox: document.getElementById('auto-translate-site-checkbox'),
+  autoTranslateSiteLabel: document.getElementById('auto-translate-site-label'),
+  warmPaperCheckbox: document.getElementById('warm-paper-checkbox'),
+  nightDimmerRange: document.getElementById('night-dimmer-range'),
+  nightDimmerValue: document.getElementById('night-dimmer-value'),
+  autoScrollSpeedInput: document.getElementById('autoscroll-speed-input'),
   theaterWidthSelect: document.getElementById('theater-width-select'),
   maxCacheMbInput: document.getElementById('max-cache-mb-input'),
   cacheStatsSummary: document.getElementById('cache-stats-summary'),
@@ -139,6 +154,29 @@ function updateProgress(current, total, suffix = '') {
   els.progressBar.setAttribute('aria-valuenow', String(pct));
 }
 
+function applyLocalReaderFilter(settings = currentSettings) {
+  const filterVal = buildReaderImageFilter({
+    nightDimmer: settings?.nightDimmer ?? 100,
+    warmPaper: Boolean(settings?.warmPaper),
+  });
+  document.documentElement.style.setProperty('--tmt-reader-filter', filterVal);
+}
+
+function syncAutoTranslateSiteUi(url = currentChapterUrl, settings = currentSettings) {
+  const host = extractSiteHostname(url);
+  if (els.autoTranslateSiteLabel) {
+    els.autoTranslateSiteLabel.textContent = host
+      ? `แปลตอนถัดไปอัตโนมัติบนเว็บนี้ (${host})`
+      : 'แปลตอนถัดไปอัตโนมัติบนเว็บนี้';
+  }
+  if (els.autoTranslateSiteCheckbox) {
+    els.autoTranslateSiteCheckbox.checked = isAutoTranslateEnabledForUrl(
+      url,
+      settings?.autoTranslateSites,
+    );
+  }
+}
+
 function applySettingsToForm(settings) {
   els.providerSelect.value = settings.provider || DEFAULT_SETTINGS.provider;
   els.apiKeyInput.value = settings.apiKey || '';
@@ -161,6 +199,24 @@ function applySettingsToForm(settings) {
   if (els.theaterModeCheckbox) {
     els.theaterModeCheckbox.checked = Boolean(settings.theaterMode);
   }
+  if (els.hideClutterCheckbox) {
+    els.hideClutterCheckbox.checked = settings.hideClutter !== false;
+  }
+  if (els.warmPaperCheckbox) {
+    els.warmPaperCheckbox.checked = Boolean(settings.warmPaper);
+  }
+  if (els.nightDimmerRange) {
+    const dim = Number(settings.nightDimmer ?? DEFAULT_SETTINGS.nightDimmer);
+    els.nightDimmerRange.value = String(dim);
+    if (els.nightDimmerValue) {
+      els.nightDimmerValue.textContent = `${dim}%`;
+    }
+  }
+  if (els.autoScrollSpeedInput) {
+    els.autoScrollSpeedInput.value = String(
+      settings.autoScrollSpeed ?? DEFAULT_SETTINGS.autoScrollSpeed,
+    );
+  }
   if (els.theaterWidthSelect) {
     els.theaterWidthSelect.value = settings.theaterWidth || DEFAULT_SETTINGS.theaterWidth;
   }
@@ -172,6 +228,8 @@ function applySettingsToForm(settings) {
   } else {
     els.fontSizeSelect.value = 'medium';
   }
+  syncAutoTranslateSiteUi(currentChapterUrl, settings);
+  applyLocalReaderFilter(settings);
 }
 
 async function refreshCacheStatsUi() {
@@ -244,6 +302,10 @@ async function syncPanelOverlayToPage(
       total,
       theaterMode: Boolean(currentSettings.theaterMode),
       theaterWidth: currentSettings.theaterWidth || DEFAULT_SETTINGS.theaterWidth,
+      hideClutter: currentSettings.hideClutter !== false,
+      nightDimmer: Number(currentSettings.nightDimmer ?? 100),
+      warmPaper: Boolean(currentSettings.warmPaper),
+      autoScrollSpeed: Number(currentSettings.autoScrollSpeed ?? 60),
     })
     .catch(() => {});
 }
@@ -783,6 +845,7 @@ async function translateChapter() {
 
   setStatusMessage('');
   els.translateBtn.disabled = true;
+  if (els.forceRetranslateBtn) els.forceRetranslateBtn.disabled = true;
   els.stopBtn.hidden = false;
   els.stopBtn.disabled = false;
   isShowingOriginal = false;
@@ -1326,6 +1389,7 @@ async function translateChapter() {
     wakeViewportWaiter();
     if (runId === activeRunId) {
       els.translateBtn.disabled = false;
+      if (els.forceRetranslateBtn) els.forceRetranslateBtn.disabled = false;
       els.stopBtn.disabled = true;
       els.stopBtn.hidden = true;
       if (currentAbortController === abortController) {
@@ -1341,6 +1405,18 @@ function wireEvents() {
     els.glossaryPanel.hidden = true;
     els.settingsPanel.hidden = !willShow;
     if (willShow) {
+      if (!currentChapterUrl) {
+        try {
+          const tabResp = await chrome.runtime.sendMessage({ type: 'GET_ACTIVE_CHAPTER_TAB' });
+          if (tabResp?.ok && tabResp.url) {
+            currentChapterUrl = normalizeChapterUrl(tabResp.url);
+            if (Number.isInteger(tabResp.tabId)) currentTabId = tabResp.tabId;
+          }
+        } catch {
+          // Ignore tab lookup failure
+        }
+      }
+      syncAutoTranslateSiteUi(currentChapterUrl, currentSettings);
       await refreshCacheStatsUi();
     }
   });
@@ -1377,10 +1453,45 @@ function wireEvents() {
     setStatusMessage('ล้างแคชทั้งหมดในเครื่องแล้ว');
   });
 
+  const pushLiveFilterPreview = () => {
+    const dimmer = Number(els.nightDimmerRange?.value ?? currentSettings.nightDimmer ?? 100);
+    const warm = Boolean(els.warmPaperCheckbox?.checked);
+    if (els.nightDimmerValue) {
+      els.nightDimmerValue.textContent = `${dimmer}%`;
+    }
+    applyLocalReaderFilter({ nightDimmer: dimmer, warmPaper: warm });
+    if (Number.isInteger(currentTabId)) {
+      chrome.runtime
+        .sendMessage({
+          type: 'APPLY_READER_FILTER',
+          tabId: currentTabId,
+          nightDimmer: dimmer,
+          warmPaper: warm,
+        })
+        .catch(() => {});
+    }
+  };
+
+  els.nightDimmerRange?.addEventListener('input', pushLiveFilterPreview);
+  els.warmPaperCheckbox?.addEventListener('change', pushLiveFilterPreview);
+
   els.saveSettingsBtn.addEventListener('click', async () => {
     const prevOverlay = Boolean(currentSettings.overlayInPage);
     const prevTheater = Boolean(currentSettings.theaterMode);
     const prevWidth = currentSettings.theaterWidth;
+    const prevHideClutter = currentSettings.hideClutter !== false;
+    const prevDimmer = Number(currentSettings.nightDimmer ?? 100);
+    const prevWarm = Boolean(currentSettings.warmPaper);
+    const prevSpeed = Number(currentSettings.autoScrollSpeed ?? 60);
+
+    const nextAutoSites =
+      els.autoTranslateSiteCheckbox && currentChapterUrl
+        ? toggleAutoTranslateSite(
+            currentChapterUrl,
+            currentSettings.autoTranslateSites,
+            els.autoTranslateSiteCheckbox.checked,
+          )
+        : currentSettings.autoTranslateSites;
 
     currentSettings = await saveSettings({
       provider: els.providerSelect.value,
@@ -1394,6 +1505,13 @@ function wireEvents() {
       viewportFirst: els.viewportFirstCheckbox ? els.viewportFirstCheckbox.checked : false,
       smartBatching: els.smartBatchingCheckbox ? els.smartBatchingCheckbox.checked : false,
       theaterMode: els.theaterModeCheckbox ? els.theaterModeCheckbox.checked : false,
+      hideClutter: els.hideClutterCheckbox ? els.hideClutterCheckbox.checked : true,
+      autoTranslateSites: nextAutoSites,
+      warmPaper: els.warmPaperCheckbox ? els.warmPaperCheckbox.checked : false,
+      nightDimmer: els.nightDimmerRange ? els.nightDimmerRange.value : DEFAULT_SETTINGS.nightDimmer,
+      autoScrollSpeed: els.autoScrollSpeedInput
+        ? els.autoScrollSpeedInput.value
+        : DEFAULT_SETTINGS.autoScrollSpeed,
       theaterWidth: els.theaterWidthSelect ? els.theaterWidthSelect.value : DEFAULT_SETTINGS.theaterWidth,
       maxCacheMb: els.maxCacheMbInput ? els.maxCacheMbInput.value : DEFAULT_SETTINGS.maxCacheMb,
       fontSize: els.fontSizeSelect.value,
@@ -1412,7 +1530,9 @@ function wireEvents() {
     }
 
     if (
-      (prevTheater !== currentSettings.theaterMode || prevWidth !== currentSettings.theaterWidth) &&
+      (prevTheater !== currentSettings.theaterMode ||
+        prevWidth !== currentSettings.theaterWidth ||
+        prevHideClutter !== (currentSettings.hideClutter !== false)) &&
       Number.isInteger(currentTabId)
     ) {
       chrome.runtime
@@ -1421,6 +1541,32 @@ function wireEvents() {
           tabId: currentTabId,
           enabled: Boolean(currentSettings.theaterMode),
           width: currentSettings.theaterWidth || DEFAULT_SETTINGS.theaterWidth,
+          hideClutter: currentSettings.hideClutter !== false,
+        })
+        .catch(() => {});
+    }
+
+    if (
+      (prevDimmer !== currentSettings.nightDimmer || prevWarm !== currentSettings.warmPaper) &&
+      Number.isInteger(currentTabId)
+    ) {
+      chrome.runtime
+        .sendMessage({
+          type: 'APPLY_READER_FILTER',
+          tabId: currentTabId,
+          nightDimmer: Number(currentSettings.nightDimmer ?? 100),
+          warmPaper: Boolean(currentSettings.warmPaper),
+        })
+        .catch(() => {});
+    }
+
+    if (prevSpeed !== currentSettings.autoScrollSpeed && Number.isInteger(currentTabId)) {
+      chrome.runtime
+        .sendMessage({
+          type: 'CONTROL_AUTO_SCROLL',
+          tabId: currentTabId,
+          action: 'speed',
+          speed: Number(currentSettings.autoScrollSpeed ?? 60),
         })
         .catch(() => {});
     }
@@ -1534,6 +1680,26 @@ function wireEvents() {
     translateChapter();
   });
 
+  els.forceRetranslateBtn?.addEventListener('click', async () => {
+    let targetUrl = currentChapterUrl;
+    if (!targetUrl) {
+      try {
+        const tabResp = await chrome.runtime.sendMessage({ type: 'GET_ACTIVE_CHAPTER_TAB' });
+        if (tabResp?.ok && tabResp.url) {
+          targetUrl = normalizeChapterUrl(tabResp.url);
+          currentChapterUrl = targetUrl;
+          if (Number.isInteger(tabResp.tabId)) currentTabId = tabResp.tabId;
+        }
+      } catch {
+        // Ignore lookup error
+      }
+    }
+    if (targetUrl) {
+      await clearCachedChapter(targetUrl);
+    }
+    translateChapter();
+  });
+
   els.stopBtn.addEventListener('click', () => {
     els.stopBtn.disabled = true;
     currentAbortController?.abort();
@@ -1588,6 +1754,45 @@ function wireEvents() {
           setStatusMessage('หยุดคิวแปลอัตโนมัติเนื่องจากเปลี่ยนหน้าหรือปิดแท็บ');
           currentAbortController.abort();
         }
+      } else if (msg?.type === 'RETRANSLATE_PANEL_REQUEST') {
+        if (!Number.isInteger(currentTabId) || msg.tabId === currentTabId) {
+          let targetIdx = Number.isInteger(msg.panelIndex) ? msg.panelIndex : null;
+          if (targetIdx === null && msg.srcUrl) {
+            const found = panelStates.find((st) => st?.panel?.src === msg.srcUrl);
+            if (found) targetIdx = found.index;
+          }
+          if (targetIdx !== null && panelStates[targetIdx]) {
+            retranslateSinglePanel(targetIdx);
+          }
+        }
+      } else if (msg?.type === 'CHAPTER_TAB_LOADED') {
+        const matchesTab = !Number.isInteger(currentTabId) || msg.tabId === currentTabId;
+        const normNext = normalizeChapterUrl(msg.url);
+        if (
+          matchesTab &&
+          normNext &&
+          normNext !== currentChapterUrl &&
+          isAutoTranslateEnabledForUrl(normNext, currentSettings.autoTranslateSites)
+        ) {
+          currentTabId = msg.tabId;
+          currentChapterUrl = normNext;
+          syncAutoTranslateSiteUi(currentChapterUrl, currentSettings);
+          const effective = getEffectiveSettings(currentSettings);
+          if (effective.apiKey?.trim() || effective.baseUrl?.trim()) {
+            findMatchingGlossary(normNext)
+              .then((matched) => {
+                els.glossaryPrefixInput.value =
+                  matched.seriesPrefix || deriveSeriesPrefix(normNext);
+                glossaryDraftEntries = Array.isArray(matched.entries)
+                  ? matched.entries.map((e) => ({ ...e }))
+                  : [];
+              })
+              .catch(() => {})
+              .finally(() => {
+                translateChapter();
+              });
+          }
+        }
       }
     });
   }
@@ -1608,6 +1813,7 @@ async function init() {
       if (Number.isInteger(tabResp.tabId)) {
         currentTabId = tabResp.tabId;
       }
+      syncAutoTranslateSiteUi(currentChapterUrl, currentSettings);
       const matched = await findMatchingGlossary(tabResp.url);
       els.glossaryPrefixInput.value = matched.seriesPrefix || deriveSeriesPrefix(tabResp.url);
       glossaryDraftEntries = Array.isArray(matched.entries)

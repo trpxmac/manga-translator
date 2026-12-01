@@ -191,6 +191,34 @@ function normalizeClampedInt(value, fallback, min, max) {
   return Math.round(Math.min(max, Math.max(min, num)));
 }
 
+function normalizeSiteHostnameList(value, fallback = DEFAULT_SETTINGS.autoTranslateSites) {
+  if (value === undefined) {
+    return Array.isArray(fallback) ? [...fallback] : [];
+  }
+  if (!Array.isArray(value)) {
+    return Array.isArray(fallback) ? [...fallback] : [];
+  }
+  const set = new Set();
+  for (const raw of value) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    let host = '';
+    try {
+      const parsed = trimmed.includes('://')
+        ? new URL(trimmed)
+        : new URL(`https://${trimmed}`);
+      if (parsed.hostname) {
+        host = parsed.hostname.toLowerCase();
+      }
+    } catch {
+      host = trimmed.toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9.-]+/g, '');
+    }
+    if (host) set.add(host);
+  }
+  return Array.from(set).sort();
+}
+
 function normalizeTheaterWidth(value, fallback = DEFAULT_SETTINGS.theaterWidth) {
   if (typeof value !== 'string') return fallback;
   const trimmed = value.trim();
@@ -239,6 +267,26 @@ export function normalizeSettings(candidate = {}, base = DEFAULT_SETTINGS, parti
     SETTING_BOUNDS.minMaxCacheMb,
     SETTING_BOUNDS.maxMaxCacheMb,
   );
+  const autoTranslateSites = normalizeSiteHostnameList(
+    input.autoTranslateSites,
+    fallback.autoTranslateSites,
+  );
+  const autoScrollSpeed = normalizeClampedInt(
+    input.autoScrollSpeed,
+    fallback.autoScrollSpeed,
+    SETTING_BOUNDS.minAutoScrollSpeed,
+    SETTING_BOUNDS.maxAutoScrollSpeed,
+  );
+  const nightDimmer = normalizeClampedInt(
+    input.nightDimmer,
+    fallback.nightDimmer,
+    SETTING_BOUNDS.minNightDimmer,
+    SETTING_BOUNDS.maxNightDimmer,
+  );
+  const warmPaper =
+    input.warmPaper === undefined ? Boolean(fallback.warmPaper) : Boolean(input.warmPaper);
+  const hideClutter =
+    input.hideClutter === undefined ? Boolean(fallback.hideClutter) : Boolean(input.hideClutter);
   const { fontSize, fontScale } = normalizeFontSizing(input, fallback, partial);
   const maxApiWidth = normalizeMaxApiWidth(input.maxApiWidth, fallback.maxApiWidth);
   const jpegQuality = normalizeJpegQuality(input.jpegQuality, fallback.jpegQuality);
@@ -258,6 +306,11 @@ export function normalizeSettings(candidate = {}, base = DEFAULT_SETTINGS, parti
     theaterWidth,
     smartBatching,
     maxCacheMb,
+    autoTranslateSites,
+    autoScrollSpeed,
+    nightDimmer,
+    warmPaper,
+    hideClutter,
     fontSize,
     fontScale,
     maxApiWidth,

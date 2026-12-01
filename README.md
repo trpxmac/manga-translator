@@ -1,6 +1,6 @@
-# Thai Manga Translator v1.1.0 (Chrome Extension MV3)
+# Thai Manga Translator v1.2.0 (Chrome Extension MV3)
 
-**Version:** `v1.1.0` | **[ดาวน์โหลดไฟล์ติดตั้ง (.zip)](https://github.com/trpxmac/manga-translator/releases/latest)**
+**Version:** `v1.2.0` | **[ดาวน์โหลดไฟล์ติดตั้ง (.zip)](https://github.com/trpxmac/manga-translator/releases/latest)**
 
 A standalone Manifest V3 Chrome Extension (zero Python, zero local backend server, zero build step) for translating foreign-language manga and manhwa web pages into Thai using Vision AI and HTML5 Canvas text replacement, with a continuous-scroll Side Panel reader.
 
@@ -9,7 +9,7 @@ A standalone Manifest V3 Chrome Extension (zero Python, zero local backend serve
 รองรับทั้ง **Google Chrome**, **Microsoft Edge** และ **Brave**
 
 1. **ดาวน์โหลดไฟล์ส่วนขยาย**
-   - ดาวน์โหลดไฟล์ `thai-manga-translator-v1.1.0.zip` จากหน้า **[Releases (v1.1.0)](https://github.com/trpxmac/manga-translator/releases/latest)** (หรือกดปุ่ม **Code → Download ZIP**)
+   - ดาวน์โหลดไฟล์ `thai-manga-translator-v1.2.0.zip` จากหน้า **[Releases (v1.2.0)](https://github.com/trpxmac/manga-translator/releases/latest)** (หรือกดปุ่ม **Code → Download ZIP**)
    - แตกไฟล์ `.zip` เก็บไว้ในโฟลเดอร์ถาวร (เช่น `C:\thai-manga-translator`) — **ห้ามลบหรือย้ายโฟลเดอร์นี้หลังติดตั้ง**
 2. **ติดตั้งลงเบราว์เซอร์**
    - เปิดหน้า `chrome://extensions/` (สำหรับ Edge เข้า `edge://extensions/`)
@@ -39,6 +39,12 @@ A standalone Manifest V3 Chrome Extension (zero Python, zero local backend serve
   - **Kakao-Style True Black UI (`P6`)**: True Black Side Panel (`#09090B` / `#141417` / `#FACC15`), 2px top progress bar, auto-hide glassmorphism floating HUD, fade-in reveal, Kakao Theater Mode (`65%` / `80%` / `100%` column widths, clutter hiding), and Hold-to-Peek (`Space` / `O` / long-press).
   - **Cache Auto-LRU & Glossary JSON I/O (`P17`)**: Enforces configurable IndexedDB cache ceiling (default `200 MB`) by evicting oldest image blobs while keeping translated regions, releases duplicate offscreen canvases/bitmaps, displays per-series cache stats & clear controls, and supports JSON Export/Import for glossaries.
   - **Smart Panel Batching (`P19`)**: Optional mode stitching 2–3 contiguous short panels vertically into one Vision AI request to cut API calls on multi-slice chapters.
+- **Reading & Controls Pack (`v1.2.0`)**:
+  - **Hotkeys, Context Menu & Force Re-translate (`P2`)**: Press `T` or `Shift+O` to persistently toggle Original/Translated overlays, hold `O` (or `Space` when Auto-Scroll is idle) to peek at originals, right-click any manga image (`"แปลรูปนี้ใหม่ (Thai Manga Translator)"`) to re-translate a single panel, or click **แปลใหม่ทั้งหน้า** in the Side Panel to clear chapter cache and re-translate cleanly.
+  - **Next Chapter & Per-Site Auto-Translate (`P7`)**: Detects Next Chapter links on the page to show a **ตอนถัดไป** HUD button and supports per-hostname Auto-Translate so navigating to Chapter 2 starts translating automatically.
+  - **Auto-Scroll Reader Mode (`P14`)**: Smooth adjustable Auto-Scroll (`15–300 px/s`) controlled from the floating HUD or Side Panel (`A` toggles start/stop, `Space` pauses/resumes while active).
+  - **Night Dimmer & Warm Paper (`P21`)**: Live brightness dimmer (`70–100%`) and optional warm sepia filter (`Warm Paper`) applied across both in-page overlays and the Side Panel reader.
+  - **Distraction-Free Clutter Hider (`P29`)**: Toggleable setting (enabled by default) that automatically hides floating/fixed/sticky banners, ads, share bars, and comment widgets while Theater Mode is active.
 
 ## Loading the Extension in Chrome
 

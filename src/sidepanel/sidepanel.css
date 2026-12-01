@@ -269,6 +269,12 @@ input[type='number']:focus {
   accent-color: #facc15;
 }
 
+input[type='range'] {
+  width: 100%;
+  accent-color: #facc15;
+  cursor: pointer;
+}
+
 .cache-stats-box {
   background: #09090b;
   border: 1px solid rgba(255, 255, 255, 0.08);
@@ -495,6 +501,7 @@ input[type='number']:focus {
   height: auto;
   display: block;
   background: #09090b;
+  filter: var(--tmt-reader-filter, none);
 }
 
 .panel-canvas.is-revealed {

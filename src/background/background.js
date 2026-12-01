@@ -7,7 +7,10 @@
 import { extractPanelsFromDocument } from '../content/extractor.js';
 import {
   applyInPageOverlayFrame,
+  applyInPageReaderFilter,
   applyKakaoTheaterMode,
+  controlInPageAutoScroll,
+  findInPagePanelIndexBySrc,
   getInPageVisiblePanels,
   markInPagePanelLoading,
   startInPageViewportObserver,
@@ -16,6 +19,7 @@ import {
 } from '../content/inPageReader.js';
 
 let lastActiveHttpTabId = null;
+const CONTEXT_MENU_RETRANSLATE_ID = 'tmt-retranslate-image';
 
 function isHttpUrl(url) {
   return typeof url === 'string' && /^https?:\/\//i.test(url);
@@ -31,15 +35,78 @@ function enableSidePanelOnActionClick() {
   }
 }
 
+function ensureContextMenus() {
+  try {
+    if (!chrome.contextMenus?.create) return;
+    chrome.contextMenus.removeAll(() => {
+      try {
+        chrome.contextMenus.create(
+          {
+            id: CONTEXT_MENU_RETRANSLATE_ID,
+            title: 'แปลรูปนี้ใหม่ (Thai Manga Translator)',
+            contexts: ['image'],
+            documentUrlPatterns: ['http://*/*', 'https://*/*'],
+          },
+          () => {
+            void chrome.runtime?.lastError;
+          },
+        );
+      } catch {
+        // Ignore duplicate or unsupported context menu creation
+      }
+    });
+  } catch {
+    // Ignore environments where contextMenus API is unavailable
+  }
+}
+
 enableSidePanelOnActionClick();
+ensureContextMenus();
 
 chrome.runtime.onInstalled.addListener(() => {
   enableSidePanelOnActionClick();
+  ensureContextMenus();
 });
 
 chrome.runtime.onStartup.addListener(() => {
   enableSidePanelOnActionClick();
+  ensureContextMenus();
 });
+
+async function dispatchContextRetranslate(tabId, srcUrl = '', explicitPanelIndex = null) {
+  let panelIndex = Number.isInteger(explicitPanelIndex) ? explicitPanelIndex : null;
+  if (panelIndex === null && Number.isInteger(tabId) && srcUrl) {
+    try {
+      const results = await chrome.scripting.executeScript({
+        target: { tabId },
+        args: [srcUrl],
+        func: findInPagePanelIndexBySrc,
+      });
+      const found = results?.[0]?.result;
+      if (Number.isInteger(found)) {
+        panelIndex = found;
+      }
+    } catch {
+      // Ignore executeScript lookup errors
+    }
+  }
+  await chrome.runtime
+    .sendMessage({
+      type: 'RETRANSLATE_PANEL_REQUEST',
+      tabId,
+      panelIndex,
+      srcUrl,
+    })
+    .catch(() => {});
+  return { ok: true, tabId, panelIndex, srcUrl };
+}
+
+if (chrome.contextMenus?.onClicked) {
+  chrome.contextMenus.onClicked.addListener((info, tab) => {
+    if (info?.menuItemId !== CONTEXT_MENU_RETRANSLATE_ID || !tab?.id) return;
+    dispatchContextRetranslate(tab.id, info.srcUrl || '').catch(() => {});
+  });
+}
 
 chrome.tabs.onActivated.addListener(async (activeInfo) => {
   try {
@@ -64,6 +131,16 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
         reason: 'navigated',
         tabId,
         url: changeInfo.url,
+      })
+      .catch(() => {});
+  }
+  if (changeInfo?.status === 'complete' && isHttpUrl(tab?.url)) {
+    chrome.runtime
+      .sendMessage({
+        type: 'CHAPTER_TAB_LOADED',
+        tabId,
+        url: tab.url,
+        title: tab.title || '',
       })
       .catch(() => {});
   }
@@ -700,6 +777,10 @@ async function handleApplyInPageOverlay(msg) {
         {
           ...(typeof msg?.theaterMode === 'boolean' ? { theaterMode: msg.theaterMode } : {}),
           ...(typeof msg?.theaterWidth === 'string' ? { theaterWidth: msg.theaterWidth } : {}),
+          ...(typeof msg?.hideClutter === 'boolean' ? { hideClutter: msg.hideClutter } : {}),
+          ...(Number.isFinite(msg?.nightDimmer) ? { nightDimmer: msg.nightDimmer } : {}),
+          ...(typeof msg?.warmPaper === 'boolean' ? { warmPaper: msg.warmPaper } : {}),
+          ...(Number.isFinite(msg?.autoScrollSpeed) ? { autoScrollSpeed: msg.autoScrollSpeed } : {}),
         },
       ],
       func: applyInPageOverlayFrame,
@@ -749,12 +830,46 @@ async function handleApplyTheaterMode(msg) {
   try {
     const results = await chrome.scripting.executeScript({
       target: { tabId: targetTab.id },
-      args: [Boolean(msg?.enabled), typeof msg?.width === 'string' ? msg.width : '80%'],
+      args: [
+        Boolean(msg?.enabled),
+        typeof msg?.width === 'string' ? msg.width : '80%',
+        msg?.hideClutter !== false,
+      ],
       func: applyKakaoTheaterMode,
     });
     return results?.[0]?.result || { ok: true };
   } catch (err) {
     return { ok: false, error: err?.message || 'Failed to apply theater mode' };
+  }
+}
+
+async function handleApplyReaderFilter(msg) {
+  const targetTab = await resolveTargetTab(msg?.tabId);
+  if (!targetTab) return { ok: false, error: 'Missing target tab' };
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId: targetTab.id },
+      args: [Number(msg?.nightDimmer ?? 100), Boolean(msg?.warmPaper)],
+      func: applyInPageReaderFilter,
+    });
+    return results?.[0]?.result || { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Failed to apply reader filter' };
+  }
+}
+
+async function handleControlAutoScroll(msg) {
+  const targetTab = await resolveTargetTab(msg?.tabId);
+  if (!targetTab) return { ok: false, error: 'Missing target tab' };
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId: targetTab.id },
+      args: [typeof msg?.action === 'string' ? msg.action : 'toggle', Number(msg?.speed ?? 60)],
+      func: controlInPageAutoScroll,
+    });
+    return results?.[0]?.result || { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Failed to control auto-scroll' };
   }
 }
 
@@ -875,6 +990,32 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     handleStopViewportObserver(msg)
       .then(sendResponse)
       .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
+  if (type === 'APPLY_READER_FILTER') {
+    handleApplyReaderFilter(msg)
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+
+  if (type === 'CONTROL_AUTO_SCROLL') {
+    handleControlAutoScroll(msg)
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+
+  if (type === 'TRIGGER_CONTEXT_RETRANSLATE') {
+    resolveTargetTab(msg?.tabId)
+      .then((tab) =>
+        tab
+          ? dispatchContextRetranslate(tab.id, msg?.srcUrl || '', msg?.panelIndex ?? null)
+          : { ok: false, error: 'Missing target tab' },
+      )
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
     return true;
   }
 
